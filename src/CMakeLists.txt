@@ -60,9 +60,11 @@ if(MSVC)
 else()
     # GCC / Clang (Linux): the generated code puns guest memory between types, so no strict aliasing; no FMA
     # contraction (each guest float operation rounds on its own, as /fp:precise keeps it on Windows); its warnings
-    # are the recompiler's, as /W0 says on Windows.
-    target_compile_options(star_game_code_huge PRIVATE -w -fno-strict-aliasing -ffp-contract=off)
-    target_compile_options(star_game_code PRIVATE -w -fno-strict-aliasing -ffp-contract=off)
+    # are the recompiler's, as /W0 says on Windows. No debug information (-g0, after RelWithDebInfo's -g): with it the
+    # game code's DWARF came to 28 GB, past the 4 GB that 32-bit DWARF offsets reach, and bin/STAR failed to link
+    # ("relocation truncated to fit: R_X86_64_32 against .debug_info"). STAR's own code and the runtime keep theirs.
+    target_compile_options(star_game_code_huge PRIVATE -w -fno-strict-aliasing -ffp-contract=off -g0)
+    target_compile_options(star_game_code PRIVATE -w -fno-strict-aliasing -ffp-contract=off -g0)
     set_source_files_properties("${STAR_GENERATED_DIR}/register_functions.cpp" PROPERTIES
         COMPILE_OPTIONS "-O0" SKIP_PRECOMPILE_HEADERS ON)
 endif()
@@ -128,7 +130,7 @@ if(STAR_VU1_SOURCES)
     if(MSVC)
         target_compile_options(star_vu1_code PRIVATE /bigobj /fp:precise /W0 /MP /d2OptimizeHugeFunctions $<$<CONFIG:RelWithDebInfo>:/Ob2>)
     else()
-        target_compile_options(star_vu1_code PRIVATE -w -fno-strict-aliasing -ffp-contract=off)
+        target_compile_options(star_vu1_code PRIVATE -w -fno-strict-aliasing -ffp-contract=off -g0)
     endif()
 endif()
 

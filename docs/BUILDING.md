@@ -95,7 +95,8 @@ Debian 13 (trixie) with GCC 14.
 - To play: a GPU with a Vulkan driver (Mesa RADV/ANV, or NVIDIA's), and an X11 or Wayland desktop. On Wayland
   STAR runs through XWayland. PCSX2's renderer draws into an X11 window, and GLFW is put on X11 by itself when
   `$DISPLAY` is set.
-- About 12 GB of RAM for the game-code compile at `-j6`. Set `STAR_JOBS` lower if the compiler runs out of memory.
+- About 12 GB of RAM for the game-code compile. `STAR_JOBS=5` worked on 6 cores with 12 GB; set it lower if the
+  compiler runs out of memory. The full compile took 45 minutes there (GCC 14).
 - **Your own disc image** (SLPS-25217 with the 2011 English patch). The repository holds no game code or data.
 
 ### Steps
@@ -122,6 +123,9 @@ The program finds the libraries next to itself (RPATH `$ORIGIN`), so the folder 
 `./start-star.sh` from the repository's folder. The script keeps the log in `build/bin/logs/play_last.log`, rotates
 the three runs before it, and raises the stack limit to the 16 MB that Windows links in. Without a disc image chosen,
 the launcher opens: drop the `.iso` or `.chd` file on its window, because there is no file dialog on Linux yet.
+
+A `.chd` image plays as it is, but `tools/iso_extract.py` reads only ISO images. For step 1, make an ISO once with
+MAME's `chdman` (Debian: `mame-tools`): `chdman extractdvd -i game.chd -o game.iso`.
 
 ### Without a disc: a build check
 
