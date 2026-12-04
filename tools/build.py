@@ -1,9 +1,9 @@
-"""STAR build steps (Windows, Visual Studio 2022 Build Tools; run with python -I from anywhere).
+"""STAR build steps (Windows: Visual Studio 2022 Build Tools; Linux: GCC or Clang, CMake, Ninja; run with python -I).
 
     python -I tools/build.py recomp                  build the recompiler (runtime/ps2xRecomp) into build/
     python -I tools/build.py generate                recompile game/SLPS_252.17 (recomp/sta.toml) into generated/
     python -I tools/build.py configure [-DOPT=...]   CMake configure (Ninja, RelWithDebInfo) into build/
-    python -I tools/build.py build                   compile STAR.exe (build/bin)
+    python -I tools/build.py build                   compile STAR.exe / STAR (build/bin)
     python -I tools/build.py boot [--seconds N]      a hidden, time-capped run; log in build/bin/logs/
 
 The disc image: --iso <path>, else STAR_ISO, else the path written in game/iso_path.txt (game/ is never committed).
@@ -23,7 +23,10 @@ GENERATED = ROOT / "generated"
 STAGING = BUILD / "generated_staging"
 TOML = ROOT / "recomp" / "sta.toml"
 VSENV = ROOT / "tools" / "win" / "vsenv.cmd"
-RECOMP = BUILD / "runtime" / "ps2xRecomp" / "ps2_recomp.exe"
+IS_WINDOWS = os.name == "nt"
+EXE = ".exe" if IS_WINDOWS else ""
+RECOMP = BUILD / "runtime" / "ps2xRecomp" / ("ps2_recomp" + EXE)
+STAR_EXE = BIN / ("STAR" + EXE)
 JOBS = os.environ.get("STAR_JOBS", str(os.cpu_count() or 8))
 
 
@@ -41,7 +44,11 @@ def find_vsroot():
 
 
 def in_vs(*args):
-    """Runs a command inside the Visual Studio x64 environment; returns its exit code."""
+    """Runs a command inside the Visual Studio x64 environment (on Linux: as it is); returns its exit code."""
+    if not IS_WINDOWS:
+        argv = [str(a) for a in args]
+        print("+", subprocess.list2cmdline(argv), flush=True)
+        return subprocess.run(argv).returncode
     env = dict(os.environ)
     vsroot = find_vsroot()
     if not vsroot:
@@ -139,7 +146,7 @@ def cmd_build(args):
 
 
 def cmd_boot(args):
-    exe = BIN / "STAR.exe"
+    exe = STAR_EXE
     if not exe.exists():
         print(f"{exe} not built yet")
         return 1
@@ -151,7 +158,7 @@ def cmd_boot(args):
     logs = BIN / "logs"
     logs.mkdir(exist_ok=True)
     log = logs / f"boot_{time.strftime('%Y%m%d-%H%M%S')}.log"
-    print(f"+ STAR.exe --hidden --seconds {seconds}  (log: {log})", flush=True)
+    print(f"+ {exe.name} --hidden --seconds {seconds}  (log: {log})", flush=True)
     with open(log, "w", encoding="utf-8", errors="replace") as out:
         code = subprocess.run([str(exe), "--iso", str(iso), "--hidden", "--seconds", seconds], cwd=BIN,
                               stdout=out, stderr=subprocess.STDOUT).returncode
@@ -191,7 +198,9 @@ def cmd_vu(args):
     staging.mkdir(parents=True)
     env = dict(os.environ)
     env["PATH"] = str(BIN) + os.pathsep + env.get("PATH", "")   # vu1_recomp links the runtime, which loads SDL3.dll
-    tool = BUILD / "runtime" / "ps2xTest" / "vu1_recomp.exe"
+    if not IS_WINDOWS:
+        env["LD_LIBRARY_PATH"] = str(BIN) + os.pathsep + env.get("LD_LIBRARY_PATH", "")   # libSDL3.so.0
+    tool = BUILD / "runtime" / "ps2xTest" / ("vu1_recomp" + EXE)
     code = subprocess.run([str(tool), str(images), str(staging)], env=env).returncode
     if code:
         print(f"vu1_recomp failed ({code}); generated/vu1 is left as it was")

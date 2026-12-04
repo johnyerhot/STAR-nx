@@ -785,6 +785,18 @@ namespace
         static const char *const kLevels[] = {"", "TRACE: ", "DEBUG: ", "INFO: ", "WARNING: ", "ERROR: ", "FATAL: "};
         std::printf("%s%s%c", level >= 1 && level <= 6 ? kLevels[level] : "", line, 10);
     }
+
+    // The program's own folder (memory cards, states, logs, settings live next to it). On Linux argv[0] is whatever
+    // started it ("STAR" found through PATH, a symlink, an AppImage's runner), so /proc/self/exe names the file.
+    fs::path programDir(const char *argv0)
+    {
+        std::error_code error;
+#if defined(__linux__)
+        if (const fs::path self = fs::read_symlink("/proc/self/exe", error); !error && !self.empty())
+            return self.parent_path();
+#endif
+        return fs::absolute(fs::path(argv0), error).parent_path();
+    }
 }
 
 int main(int argc, char *argv[])
@@ -792,7 +804,7 @@ int main(int argc, char *argv[])
     // STAR 2026-11-23: F5 saves a state and F9 loads it (the runtime's quick slot), next to the program.
     {
         std::error_code stateError;
-        const fs::path stateDir = fs::absolute(fs::path(argv[0]), stateError).parent_path() / "states";
+        const fs::path stateDir = programDir(argv[0]) / "states";
         fs::create_directories(stateDir, stateError);
         ps2x::savestate::setQuickSlotPath(stateDir / "quick.state");
     }
@@ -820,7 +832,7 @@ int main(int argc, char *argv[])
             return kExitInitFailed;
         }
     }
-    const fs::path exeDir = fs::absolute(fs::path(argv[0])).parent_path();
+    const fs::path exeDir = programDir(argv[0]);
     if (!iso.empty())
     {
         std::error_code isoError;

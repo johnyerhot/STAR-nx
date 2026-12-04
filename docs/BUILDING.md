@@ -1,6 +1,6 @@
 # Building STAR from source
 
-Windows only for now.
+Windows (below) and Linux ([Linux](#linux), at the end).
 
 ## What you need
 
@@ -71,3 +71,74 @@ that holds somebody's own disc image, preset or controls.
   `ps2_vu1_hooks.h`), or all 19,500 files compile again.
 - The program you recompile must be the exact one STAR is made for. Its SHA-256 is at the top of
   `docs/TECHNICAL_NOTES.md`; every hook address belongs to that file.
+
+## Linux
+
+x86-64 Linux with GCC 13+ or Clang 17+. The same steps as on Windows, with `python3` and `/` paths. Tested on
+Debian 13 (trixie) with GCC 14.
+
+### What you need
+
+- CMake 3.21+, Ninja, a C/C++ compiler, Python 3, Git, an internet connection (the first configure downloads raylib,
+  SDL3, ImGui, libchdr, shaderc and stb_image), and about 15 GB of free disk space.
+- The X11, Vulkan, sound and D-Bus development packages. On Debian or Ubuntu:
+
+  ```
+  sudo apt install build-essential cmake ninja-build pkg-config python3 git \
+      libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev \
+      libwayland-dev libgl-dev libegl-dev libvulkan-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev
+  ```
+
+  Fedora: `sudo dnf install gcc-c++ cmake ninja-build python3 git libX11-devel libXext-devel libXrandr-devel
+  libXinerama-devel libXcursor-devel libXi-devel libXScrnSaver-devel libxkbcommon-devel wayland-devel mesa-libGL-devel
+  mesa-libEGL-devel vulkan-loader-devel alsa-lib-devel pulseaudio-libs-devel dbus-devel systemd-devel`.
+- To play: a GPU with a Vulkan driver (Mesa RADV/ANV, or NVIDIA's), and an X11 or Wayland desktop. On Wayland
+  STAR runs through XWayland. PCSX2's renderer draws into an X11 window, and GLFW is put on X11 by itself when
+  `$DISPLAY` is set.
+- About 12 GB of RAM for the game-code compile at `-j6`. Set `STAR_JOBS` lower if the compiler runs out of memory.
+- **Your own disc image** (SLPS-25217 with the 2011 English patch). The repository holds no game code or data.
+
+### Steps
+
+```
+mkdir -p game
+python3 -I tools/iso_extract.py "<path to your disc image>.iso" SLPS_252.17 game/SLPS_252.17
+python3 -I tools/build.py recomp
+python3 -I tools/build.py generate
+python3 -I tools/build.py vu
+python3 -I tools/build.py build
+python3 -I tools/build.py boot --iso "<path to your disc image>.iso" --seconds 40
+python3 -I tools/build.py vu
+python3 -I tools/build.py build
+```
+
+`tools/build.py` runs CMake directly on Linux (no Visual Studio environment). `STAR_JOBS=<n>` sets the parallel
+jobs. `boot` needs a display: on a machine without one, run it under `xvfb-run -a` with Mesa's software Vulkan
+(`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`), or with `PS2X_GS_RENDERER=native` for the runtime's
+own GS.
+
+The program is in `build/bin`: `STAR`, `libpcsx2gs.so`, `libshaderc_shared.so.1`, `libSDL3.so.0` and `resources/`.
+The program finds the libraries next to itself (RPATH `$ORIGIN`), so the folder can be moved. Start it with
+`./start-star.sh` from the repository's folder. The script keeps the log in `build/bin/logs/play_last.log`, rotates
+the three runs before it, and raises the stack limit to the 16 MB that Windows links in. Without a disc image chosen,
+the launcher opens: drop the `.iso` or `.chd` file on its window, because there is no file dialog on Linux yet.
+
+### Without a disc: a build check
+
+`tools/linux/stub_game_code.py` writes a stand-in for the recompiled code, so the whole program can be compiled and
+linked on a new system:
+
+```
+python3 -I tools/linux/stub_game_code.py build/stub-generated
+cmake -S . -B build/stub -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTAR_GENERATED_DIR=$PWD/build/stub-generated
+cmake --build build/stub --target star
+```
+
+That STAR opens its launcher but cannot play the game (`STUB-GAME-CODE.txt` next to it says so).
+
+### Not on Linux yet
+
+The launcher's file dialog (drop the file on the window instead), the updater ("Updates are not built for this
+system"), raw mouse input (mouse look uses the window's mouse movement instead), the host thread sampler (a debug
+tool), and a release package.
+

@@ -57,6 +57,14 @@ if(MSVC)
     # The function table's initializer runs once at start-up: no optimizer, no precompiled header.
     set_source_files_properties("${STAR_GENERATED_DIR}/register_functions.cpp" PROPERTIES
         COMPILE_OPTIONS "/Od" SKIP_PRECOMPILE_HEADERS ON)
+else()
+    # GCC / Clang (Linux): the generated code puns guest memory between types, so no strict aliasing; no FMA
+    # contraction (each guest float operation rounds on its own, as /fp:precise keeps it on Windows); its warnings
+    # are the recompiler's, as /W0 says on Windows.
+    target_compile_options(star_game_code_huge PRIVATE -w -fno-strict-aliasing -ffp-contract=off)
+    target_compile_options(star_game_code PRIVATE -w -fno-strict-aliasing -ffp-contract=off)
+    set_source_files_properties("${STAR_GENERATED_DIR}/register_functions.cpp" PROPERTIES
+        COMPILE_OPTIONS "-O0" SKIP_PRECOMPILE_HEADERS ON)
 endif()
 
 add_executable(star main.cpp star/sha256.cpp star/host_sampler.cpp star/game_fixes.cpp star/window_watch.cpp star/frame_double.cpp star/settings_menu.cpp star/debug_menu.cpp star/shadow_volumes.cpp star/options.cpp star/bindings.cpp star/pad_map.cpp star/play_log.cpp star/wide_hud.cpp)
@@ -95,6 +103,16 @@ if(MSVC)
     target_link_options(star PRIVATE $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/SUBSYSTEM:WINDOWS>
                                      $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/ENTRY:mainCRTStartup>)
     target_link_libraries(star PRIVATE dbghelp winmm)
+elseif(UNIX AND NOT APPLE)
+    # Linux: the libraries STAR ships (libSDL3.so.0, libpcsx2gs.so, libshaderc_shared.so.1) sit next to it, and
+    # $ORIGIN finds them wherever the folder is moved. The program is plain "STAR" (OUTPUT_NAME above).
+    target_compile_options(star PRIVATE -fno-strict-aliasing)
+    target_link_libraries(star PRIVATE ${CMAKE_DL_LIBS})
+    # GNU ld reads each static library once, in order: nothing in STAR's own code names the generated function table,
+    # so register_functions.o (and with it the game code) would be dropped before ps2_runtime asks for the table.
+    # MSVC's linker goes back for it; here the table is asked for up front.
+    target_link_options(star PRIVATE "LINKER:--undefined=g_ps2RecompiledFunctionTable")
+    set_target_properties(star PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "\$ORIGIN")
 endif()
 
 # VU1 microcode compiled ahead of time (tools/build.py vu: the uploads captured with PS2X_VU1_CAPTURE and found in the
@@ -109,10 +127,22 @@ if(STAR_VU1_SOURCES)
     target_compile_definitions(star PRIVATE STAR_HAS_VU1_PROGRAMS=1)
     if(MSVC)
         target_compile_options(star_vu1_code PRIVATE /bigobj /fp:precise /W0 /MP /d2OptimizeHugeFunctions $<$<CONFIG:RelWithDebInfo>:/Ob2>)
+    else()
+        target_compile_options(star_vu1_code PRIVATE -w -fno-strict-aliasing -ffp-contract=off)
     endif()
 endif()
 
-# SDL3.dll next to STAR.exe (controllers).
+# A build on the stand-in game code (tools/linux/stub_game_code.py) says so next to the program; a real build removes
+# the note a stub build left.
+set(STAR_STUB_NOTE "${CMAKE_BINARY_DIR}/bin/STUB-GAME-CODE.txt")
+if(EXISTS "${STAR_GENERATED_DIR}/STAR_STUB")
+    message(STATUS "STAR: building on the STAND-IN game code (${STAR_GENERATED_DIR}); this STAR cannot play the game")
+    file(WRITE "${STAR_STUB_NOTE}" "Built on the stand-in game code (tools/linux/stub_game_code.py): not a playable build.\n")
+else()
+    file(REMOVE "${STAR_STUB_NOTE}")
+endif()
+
+# SDL3.dll next to STAR.exe (controllers); libSDL3.so.0 next to STAR on Linux.
 if(TARGET SDL3::SDL3-shared)
     add_custom_command(TARGET star POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3-shared> $<TARGET_FILE_DIR:star>)

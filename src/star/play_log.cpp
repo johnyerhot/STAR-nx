@@ -12,6 +12,9 @@
 #define NOUSER
 #include <windows.h>
 #include <io.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace star
@@ -39,12 +42,23 @@ namespace star
             const DWORD type = GetFileType(out);
             return type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE || type == FILE_TYPE_CHAR;
         }
+#else
+        bool outputTaken()
+        {
+            // a terminal, a file or a pipe (a test, "./STAR > log", start-star.sh): left as it is. Started from a
+            // desktop or file manager, stdout is /dev/null or the session's journal socket: the log takes it.
+            if (isatty(STDOUT_FILENO))
+                return true;
+            struct stat info{};
+            if (fstat(STDOUT_FILENO, &info) != 0)
+                return false;
+            return S_ISREG(info.st_mode) || S_ISFIFO(info.st_mode);
+        }
 #endif
     }
 
     bool startPlayLog(const fs::path &exeDir)
     {
-#if defined(_WIN32)
         if (outputTaken())
             return false;
         std::error_code error;
@@ -64,6 +78,7 @@ namespace star
             }
         }
         // Both streams append to the one file (appends do not overwrite each other), unbuffered: a crash loses nothing.
+#if defined(_WIN32)
         // (_wfreopen, not _wfreopen_s: the _s kind takes the file for itself, the second open then fails, and the
         // program died on the closed stream at once; found by starting it as a player does)
         if (!_wfreopen(last.c_str(), L"a", stdout))
@@ -77,6 +92,15 @@ namespace star
             SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(fd)));
         if (const int fd = _fileno(stderr); errorsToo && fd >= 0)
             SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(fd)));
+#else
+        // freopen reuses descriptors 1 and 2, so libraries that write to them directly land in the log as well
+        if (!std::freopen(last.c_str(), "a", stdout))
+            return false;
+        const bool errorsToo = std::freopen(last.c_str(), "a", stderr) != nullptr;
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        if (errorsToo)
+            std::setvbuf(stderr, nullptr, _IONBF, 0);
+#endif
         std::thread([last]
         {
             for (;;)
@@ -88,17 +112,18 @@ namespace star
                 {
                     std::fprintf(stderr, "[STAR] the log has reached %lld MB: nothing more is written in this run%c",
                                  kLogLimit / (1024 * 1024), 10);
+#if defined(_WIN32)
                     FILE *none = nullptr;
                     freopen_s(&none, "NUL", "w", stdout);
                     freopen_s(&none, "NUL", "w", stderr);
+#else
+                    (void)std::freopen("/dev/null", "w", stdout);
+                    (void)std::freopen("/dev/null", "w", stderr);
+#endif
                     return;
                 }
             }
         }).detach();
         return true;
-#else
-        (void)exeDir;
-        return false;
-#endif
     }
 }

@@ -47,7 +47,8 @@ add_subdirectory(src)
 # Rearmed's thirdparty/ (PCSX2 2954ebe + later GS fixes; thirdparty/README.md), with Shadow Tower Abyss's serial and no
 # game fixes (thirdparty/pcsx2-gs/compat/Bridge.cpp).
 option(STAR_PCSX2_GS "Build PCSX2's GS (pcsx2gs.dll)" ON)
-if(STAR_PCSX2_GS AND WIN32)
+# Windows: pcsx2gs.dll (Vulkan or D3D11). Linux: libpcsx2gs.so (Vulkan into an X11 window; thirdparty/README.md).
+if(STAR_PCSX2_GS AND (WIN32 OR (UNIX AND NOT APPLE)))
     add_subdirectory(thirdparty/pcsx2-gs EXCLUDE_FROM_ALL)
     if(TARGET star) # (not in a first configure, before the game code is recompiled: src/CMakeLists.txt)
         add_dependencies(star pcsx2gs)
