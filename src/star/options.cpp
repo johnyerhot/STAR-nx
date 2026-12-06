@@ -174,6 +174,31 @@ namespace star::options
                          "How much the game's slow-downs of turning (ailments, a heavy load, some ground) apply to the mouse.",
                          {{"off", "Off"}, {"soft", "Softened (half speed becomes 71%)"}, {"full", "Full (as with a controller)"}}, false, "full",
                          {nullptr, nullptr, nullptr}});
+            // (2026-12-04, pull request 4 by Hinaloth, a requested feature: the game has none. Shown only while a gun is
+            // out or a bow is drawn; game_fixes.cpp readInputHook, drawn by pcsx2gs (HostStubs.cpp DrawReticle). In the
+            // middle of the picture: the contributor checked that shots land there, up close and far off. reticle_offset,
+            // on the Debug page, moves it. At the merge (2026-12-05, the user's): off unless the player turns it on, in
+            // every preset, and on the Experimental page, since it is not the game as it was made; and, once they had
+            // tried it, "(not recommended)" beside its toggle.)
+            t.push_back({"reticle", Page::Experimental, "Reticle", "Reticle with ranged weapons (not recommended)",
+                         "A small crosshair in the middle of the screen while a gun is out or a bow is drawn; hidden otherwise. "
+                         "Shots land where it points.",
+                         kOnOff, true, "off", {"off", "off", "off"}});
+            // (the contributor's: "a cross, a dot, a circle with a dot", then a look for each weapon: game_fixes.cpp,
+            // kReticleWeapons. The order is live().reticleStyle's.)
+            t.push_back({"reticle_style", Page::Experimental, "Reticle", "Reticle look", "",
+                         {{"auto", "Automatic (by weapon)",
+                           "Each weapon its own: a dot for handguns, rifles and bows; an empty circle for the Ingram, the RPK "
+                           "and the M3; a cross for the Panzerfaust and the Grenade Launcher; none for the SSG69, which has its "
+                           "own scope."},
+                          {"cross", "Cross"},
+                          {"dot", "Dot"},
+                          {"circle", "Circle with a dot"},
+                          {"ring", "Empty circle"}},
+                         false, "auto", {nullptr, nullptr, nullptr}, false, {}, "reticle"});
+            // (the contributor's: a size slider, so it "can be there without being intrusive"; it stays centred)
+            t.push_back({"reticle_size", Page::Experimental, "Reticle", "Reticle size", "", {}, false, "100", {nullptr, nullptr, nullptr},
+                         false, {25, 300, "%d%%", 100, nullptr, "%d%% (Default)"}, "reticle"});
             // (2026-12-02, the user's: the Bug reports and Testing sections of the Experimental page under a Debug page)
             t.push_back({"record_pictures", Page::Debug, "Bug Reports", "Keep the last few seconds (F1 saves them)",
                          "Saw a glitch? Press F1 right away: the last few seconds of pictures are saved as a catch (the game pauses a "
@@ -200,6 +225,13 @@ namespace star::options
                          "Also turns on two developer keys: F8 saves a memory dump (about 32 MB a press) and F10 saves one "
                          "frame's drawing data, both into the program's folder.",
                          kOnOff, true, "off", {nullptr, nullptr, nullptr}, true});
+            // (2026-12-04, the contributor's: kept as a debug option "so if anyone has a problem they can adjust it on their
+            // end". 0 = the middle, where the contributor found shots land up close and far off.)
+            t.push_back({"reticle_offset", Page::Debug, "Testing", "Reticle height",
+                         "Moves the reticle up or down, in the game's own pixels (448 from top to bottom; positive is lower), "
+                         "for every weapon. It is already where shots land (with a bow a little lower, where its arrows fly true): "
+                         "change this only if they do not for you.",
+                         {}, false, "0", {nullptr, nullptr, nullptr}, false, {-40, 80, "%d px", 0, nullptr, "%d px (middle)"}});
             return t;
         }
 
@@ -495,6 +527,11 @@ namespace star::options
         {
             const auto found = fromFile.find(one.key);
             std::string value = found != fromFile.end() && !found->second.empty() ? found->second : std::string(one.fallback);
+            // (2026-12-04) an option newer than the file (no line: reticle, for a file of 0.9.3) takes the value of the
+            // preset the file names, so the preset still holds; a file of the player's own takes the program's own
+            const bool missing = found == fromFile.end() || found->second.empty();
+            if (missing && named >= 0 && one.presets[named])
+                value = one.presets[named];
             if (preset && one.presets[named])
                 value = one.presets[named];
             // the other spellings the program reads (main.cpp loadSettings), for every on / off option (a switch, or

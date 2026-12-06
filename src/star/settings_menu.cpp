@@ -82,6 +82,10 @@ namespace star
                 {"analog_aim", s.analogAim.load() ? "on" : "off"},
                 {"aim_turn_speed", std::to_string(s.aimTurnPercent.load())},
                 {"aim_look_speed", std::to_string(s.aimLookPercent.load())},
+                {"reticle", s.reticle.load() ? "on" : "off"},
+                {"reticle_style", options::option("reticle_style").choices[static_cast<size_t>(std::clamp(s.reticleStyle.load(), 0, 4))].value},
+                {"reticle_size", std::to_string(s.reticleSize.load())},
+                {"reticle_offset", std::to_string(s.reticleOffset.load())},
                 {"mouse_keyboard", s.mouseKeyboard.load() ? "on" : "off"},
                 {"mouse_sensitivity", std::to_string(s.mouseSensitivity.load())},
                 {"mouse_invert_y", s.mouseInvertY.load() ? "on" : "off"},
@@ -652,6 +656,26 @@ namespace star
                 s.mouseSlowdown.store(slow);
                 changed = true;
             }
+            // (pull request 4; on this page and off unless asked for: the user's, 2026-12-05)
+            bool reticle = s.reticle.load();
+            if (page.toggle("reticle", reticle))
+            {
+                s.reticle.store(reticle); // (game_fixes.cpp, readInputHook: from the next frame)
+                changed = true;
+            }
+            if (reticle)
+            {
+                int style = std::clamp(s.reticleStyle.load(), 0, 4); // (the table's order: auto, cross, dot, circle, ring)
+                if (page.combo("reticle_style", style, 320.0f))
+                {
+                    s.reticleStyle.store(style);
+                    changed = true;
+                }
+                int size = s.reticleSize.load();
+                if (page.slider("reticle_size", size, letGo)) // (with a gun out it changes as it is dragged)
+                    s.reticleSize.store(size);
+                changed = changed || letGo;
+            }
 
             if (changed)
                 save();
@@ -728,6 +752,14 @@ namespace star
                     changed = true;
                 }
                 ui->text_note("Takes effect the next time STAR starts.");
+                {
+                    // (the game keeps running behind the menu: with a gun out the reticle moves as the slider is dragged)
+                    bool letGo = false;
+                    int offset = s.reticleOffset.load();
+                    if (page.slider("reticle_offset", offset, letGo))
+                        s.reticleOffset.store(offset);
+                    changed = changed || letGo;
+                }
 
                 ui->separator_text("Renderer tests (not saved)");
                 int objects = s.moveObjects.load() ? 1 : 0;
@@ -826,6 +858,16 @@ namespace star
             s.aimTurnPercent.store(std::clamp(std::atoi(turn), 25, 400));
         if (const char *look = std::getenv("STAR_AIM_LOOK"); look && *look)
             s.aimLookPercent.store(std::clamp(std::atoi(look), 25, 400));
+        s.reticle.store(envOn("STAR_RETICLE", false));
+        {
+            const char *style = std::getenv("STAR_RETICLE_STYLE");
+            const std::string value = style ? style : "";
+            s.reticleStyle.store(std::max(0, options::choiceIndex(options::option("reticle_style"), value))); // (Automatic unless set)
+        }
+        if (const char *size = std::getenv("STAR_RETICLE_SIZE"); size && *size)
+            s.reticleSize.store(std::clamp(std::atoi(size), 25, 300));
+        if (const char *offset = std::getenv("STAR_RETICLE_OFFSET"); offset && *offset)
+            s.reticleOffset.store(std::clamp(std::atoi(offset), -40, 80));
         s.mouseKeyboard.store(envOn("STAR_MOUSE_KEYBOARD", false));
         if (const char *sens = std::getenv("STAR_MOUSE_SENSITIVITY"); sens && *sens)
             s.mouseSensitivity.store(std::clamp(std::atoi(sens), 10, 1000));
