@@ -16,6 +16,7 @@
 #endif
 #include "GS/Renderers/HW/GSTextureReplacements.h"
 #include "GS/Renderers/HW/GSTextureCache.h" // g_texture_cache (DllMain)
+#include "GS/Renderers/Vulkan/VKShaderCache.h" // g_vulkan_shader_cache (the option flush_caches)
 
 #include <algorithm>
 #include <cctype>
@@ -1466,6 +1467,16 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::SetReticle(std::strcmp(value, "off") != 0, std::clamp(std::atoi(value), 0, 3),
                             comma ? std::clamp(static_cast<float>(std::atof(comma + 1)), -224.0f, 224.0f) : 0.0f,
                             second ? std::clamp(std::atoi(second + 1), 10, 400) : 100);
+    }
+    else if (std::strcmp(key, "flush_caches") == 0)
+    {
+        // STAR 2026-12-05: the Vulkan pipeline cache written to its file now. It is otherwise written by
+        // ~VKShaderCache, which a host that ends without Close (TerminateProcess: see DllMain below) never reaches,
+        // and which crashed when it was reached from the static destructors after DllMain had let the device go
+        // (STAR's every normal end until now; the file had not been written since). The host asks at its end,
+        // while the device lives.
+        if (g_open && g_vulkan_shader_cache)
+            g_vulkan_shader_cache->FlushPipelineCache();
     }
     else if (std::strcmp(key, "ring") == 0) // STAR: GSRenderer.cpp, the last pictures
         pcsx2gs::g_ringOn.store(*value == '1', std::memory_order_relaxed);

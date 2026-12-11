@@ -705,6 +705,18 @@ line when Windows raises the flag (with whether the loop was running), a line an
 with its three parts (input, drawing, the swap and the window's messages). The file dialog and a disc image's check
 are waits on purpose (`LoopPause`).
 
+### The end of the process
+
+`main` ends with `endProcess`: output flushed, then `TerminateProcess` (as God Hand: Rearmed's main and STAR's time
+limit). Until 2026-12-05 the normal end was `std::_Exit`, which still detaches every DLL: pcsx2gs.dll's `DllMain`
+lets the device, the renderer and the texture cache go, and then the static destructor of `g_vulkan_shader_cache`
+asked that device for the pipeline cache (`VKShaderCache::FlushPipelineCache`): an access violation at every normal
+end of the game. Nobody saw it (the window is closed by then), but Windows kept a crash report each time (53 since
+0.9.0), the exit code was the crash's, and `shadercache_pcsx2/vulkan_pipelines.bin` was never written again. The
+host now asks for that file before it ends (the renderer option `flush_caches`, while the device lives). To find
+such a crash: Windows' Application log and `C:\ProgramData\Microsoft\Windows\WER\ReportArchive` give the module and
+offset, and dbghelp names the line from the .pdb beside the DLL.
+
 ### Widescreen and field of view (`widescreen`, `fov`; since 0.9.2)
 
 - **Widescreen** is the game's own mode 1: `screenModeHook` answers 1 for the options' screen byte, and the renderer

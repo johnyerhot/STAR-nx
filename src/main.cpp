@@ -654,6 +654,25 @@ namespace
         std::fflush(stdout);
     }
 
+    // STAR 2026-12-05: the end of the process once the game has run: output flushed, then gone without the DLLs'
+    // unloading (as God Hand: Rearmed's main and the time limit below). std::_Exit skips this program's own static
+    // destructors, but ExitProcess still detaches every DLL, and pcsx2gs.dll's statics do not survive that: its
+    // DllMain lets the device go, then the shader cache's destructor asks that device for the pipeline cache. Every
+    // normal end of the game crashed there (Windows' Application Error, pcsx2gs.dll, 0xc0000005; found in Windows'
+    // own crash reports, 53 of them since 0.9.0): unseen, the window being closed by then, but the exit code was the
+    // crash's and the pipeline cache was never written. Nothing in a DLL holds data that must reach the disk: saves
+    // are written when the game saves, and the pipeline cache is written before this (flush_caches).
+    [[noreturn]] void endProcess(int code)
+    {
+        std::cout.flush();
+        std::cerr.flush();
+        std::fflush(nullptr);
+#if defined(_WIN32)
+        TerminateProcess(GetCurrentProcess(), static_cast<unsigned int>(code));
+#endif
+        std::_Exit(code);
+    }
+
     void startTimeLimit(int seconds)
     {
         std::thread([seconds] {
@@ -1057,13 +1076,13 @@ int main(int argc, char *argv[])
         say("starting the game");
         runtime.run();
         say("the runtime returned");
+        // (the renderer's pipeline cache, which only its orderly close wrote: asked for here, while its device lives)
+        GSPcsx2Backend::SetOption("flush_caches", "1");
     }
     catch (const std::exception &e)
     {
         say(std::string("fatal exception: ") + e.what());
-        std::fflush(nullptr);
-        std::_Exit(kExitInitFailed);
+        endProcess(kExitInitFailed);
     }
-    std::fflush(nullptr);
-    std::_Exit(kExitOk);
+    endProcess(kExitOk);
 }
