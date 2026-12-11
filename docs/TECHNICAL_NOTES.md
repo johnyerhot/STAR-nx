@@ -692,6 +692,19 @@ the F2 menu's pages (`settings_menu.cpp`) are written out and follow the same or
 filtering are settings of the Picture tab (`trilinear_filtering`, `anisotropic_filtering`; before, test switches of
 the F2 menu that were not saved).
 
+The launcher's window and Windows' "Not Responding" (2026-12-05). A report: with the launcher open, a click on
+another monitor, a click back into the launcher, and a few seconds later the launcher was gone; Windows' log had
+"stopped interacting with Windows and was closed" (Application Hang) three times in four minutes, the launcher's
+own log nothing. It could not be made to happen again, by hand or by script (focus moved by program, real clicks
+away and back, started directly and through the start script). The game's window had the same flag raised on it
+while its loop ran (`window_watch.cpp`), and its ghosting had been turned off for that, but only when the game
+starts: the launcher, which opens first in the same window, still had the ghost. Now `turnWindowGhostingOff` runs
+before the launcher too, and the launcher has a watcher of its own (`launcher.cpp`, `watchLoop`): a `[launcher]`
+line when Windows raises the flag (with whether the loop was running), a line and every thread's place
+(`host_sampler`) when the loop has stood for two seconds, and a line for any round of the loop over half a second
+with its three parts (input, drawing, the swap and the window's messages). The file dialog and a disc image's check
+are waits on purpose (`LoopPause`).
+
 ### Widescreen and field of view (`widescreen`, `fov`; since 0.9.2)
 
 - **Widescreen** is the game's own mode 1: `screenModeHook` answers 1 for the options' screen byte, and the renderer

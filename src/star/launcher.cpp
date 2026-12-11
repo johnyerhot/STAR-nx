@@ -4,6 +4,7 @@
 #include "star/bindings.h"
 #include "star/pad_map.h"
 #include "star/update.h"
+#include "star/host_sampler.h"
 
 #include "runtime/ps2_display_options.h"
 #include "ps2_host_gamepads.h"
@@ -15,14 +16,22 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
+
+#if defined(_WIN32)
+// (windows.h's names clash with raylib's: only what the watcher asks)
+extern "C" __declspec(dllimport) int __stdcall IsHungAppWindow(void *window);
+#endif
 
 // STAR 2026-11-26: the launcher (launcher.h). One page: the disc image and its check, the presets (Original,
 // Remastered, STAR and the player's own, Custom), every option of the settings file with its note (star/options.cpp,
@@ -34,6 +43,76 @@ namespace star::launcher
     {
         namespace fs = std::filesystem;
         using options::Values;
+
+        // STAR 2026-12-05 (the user's report: after a click on another monitor the launcher stood still and Windows
+        // closed it as not responding; its log ended without a word). A watcher beside the loop: when the loop has not
+        // come round for two seconds, the log gets a line and where every thread stands (host_sampler.h), once per
+        // stand-still, and a line when it runs again. Waits the loop makes on purpose are left out (LoopPause: the
+        // file dialog, a disc image's check).
+        std::atomic<long long> g_loopBeat{0}; // the steady clock (ns) at the loop's last round; 0: not to be watched
+        std::atomic<void *> g_loopWindow{nullptr}; // the launcher's window (for Windows' not-responding flag)
+        std::atomic<bool> g_loopWatchStop{false};
+
+        long long steadyNs()
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        struct LoopPause
+        {
+            LoopPause() { g_loopBeat.store(0, std::memory_order_relaxed); }
+            ~LoopPause() { g_loopBeat.store(steadyNs(), std::memory_order_relaxed); }
+        };
+
+        void watchLoop()
+        {
+            long long told = 0; // the beat a stand-still was reported at
+            int reports = 0;
+            bool flagged = false; // Windows' not-responding flag on the window, as last seen
+            int flags = 0;
+            while (!g_loopWatchStop.load(std::memory_order_relaxed))
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                const long long beat = g_loopBeat.load(std::memory_order_relaxed);
+                if (beat == 0)
+                    continue;
+                const double stood = static_cast<double>(steadyNs() - beat) / 1e9;
+#if defined(_WIN32)
+                // Windows' own flag (it shows "Not Responding" and offers to close the program): with the loop's state
+                // then, since it has been raised on a window whose loop ran (window_watch.cpp, the game's window)
+                if (void *window = g_loopWindow.load(std::memory_order_relaxed))
+                {
+                    const bool hung = IsHungAppWindow(window) != 0;
+                    if (hung != flagged && flags < 10)
+                    {
+                        ++flags;
+                        if (hung)
+                            std::printf("[launcher] Windows flags the launcher's window as not responding; its loop last came round %.1f s ago%s\n",
+                                        stood, stood < 1.0 ? " (the loop runs: a false flag)" : " (the loop stands)");
+                        else
+                            std::printf("[launcher] Windows' not-responding flag is gone again\n");
+                        std::fflush(stdout);
+                    }
+                    flagged = hung;
+                }
+#endif
+                if (told != 0 && beat != told)
+                {
+                    std::printf("[launcher] the window's loop runs again\n");
+                    std::fflush(stdout);
+                    told = 0;
+                }
+                if (stood >= 2.0 && told == 0 && reports < 5)
+                {
+                    told = beat;
+                    ++reports;
+                    std::printf("[launcher] the window's loop has stood still for %.1f s; where every thread is:\n", stood);
+                    std::fflush(stdout);
+                    sampleHostThreads(200);
+                    std::fflush(stdout);
+                }
+            }
+        }
 
         std::string utf8(const fs::path &path)
         {
@@ -171,7 +250,10 @@ namespace star::launcher
         void useDisc(State &state, const fs::path &disc)
         {
             state.disc = disc;
-            state.discProblem = disc.empty() ? std::string() : state.context->checkDisc(disc);
+            {
+                const LoopPause pause; // (a disc image's check reads from the disc: no stand-still of the loop's own)
+                state.discProblem = disc.empty() ? std::string() : state.context->checkDisc(disc);
+            }
             if (!disc.empty() && state.discProblem.empty())
                 save(state, true);
         }
@@ -361,7 +443,12 @@ namespace star::launcher
             if (ImGui::Button(state.disc.empty() ? "Choose..." : "Choose another...", ImVec2(px(state, 170.0f), 0.0f)))
             {
                 fs::path picked = state.disc;
-                if (pickDiscImage(GetWindowHandle(), picked))
+                bool chosen = false;
+                {
+                    const LoopPause pause; // (the file dialog: the loop waits on purpose)
+                    chosen = pickDiscImage(GetWindowHandle(), picked);
+                }
+                if (chosen)
                     useDisc(state, picked);
             }
         }
@@ -1468,9 +1555,27 @@ namespace star::launcher
                 shotAt = std::min(shotAt, 40);
         }
         int frame = 0;
+        g_loopWatchStop.store(false);
+        g_loopBeat.store(steadyNs());
+        g_loopWindow.store(GetWindowHandle());
+        int slowRounds = 0;
+        std::thread watcher(watchLoop);
+        struct WatchEnd
+        {
+            std::thread &thread;
+            ~WatchEnd()
+            {
+                g_loopBeat.store(0);
+                g_loopWindow.store(nullptr);
+                g_loopWatchStop.store(true);
+                thread.join();
+            }
+        } watchEnd{watcher};
 
         while (!state.done)
         {
+            const long long roundAt = steadyNs();
+            g_loopBeat.store(roundAt, std::memory_order_relaxed);
             if (WindowShouldClose())
             {
                 state.result = Result::Quit;
@@ -1515,6 +1620,7 @@ namespace star::launcher
                     state.done = true;
                 }
             }
+            const long long drawAt = steadyNs();
             BeginDrawing();
             ClearBackground(Color{18, 18, 20, 255});
             rlImGuiBegin();
@@ -1592,7 +1698,19 @@ namespace star::launcher
                 state.result = testPlay && state.discProblem.empty() && !state.disc.empty() ? Result::Play : Result::Quit;
                 state.done = true;
             }
+            const long long swapAt = steadyNs();
             EndDrawing();
+            // a round that took over half a second, with its parts (not one that waited on purpose: LoopPause moved the beat)
+            if (const long long endAt = steadyNs();
+                endAt - roundAt > 500000000ll && g_loopBeat.load(std::memory_order_relaxed) == roundAt && slowRounds < 20)
+            {
+                ++slowRounds;
+                std::printf("[launcher] a round of the loop took %.0f ms: input and controllers %.0f, drawing %.0f, the swap and the "
+                            "window's messages %.0f\n",
+                            static_cast<double>(endAt - roundAt) / 1e6, static_cast<double>(drawAt - roundAt) / 1e6,
+                            static_cast<double>(swapAt - drawAt) / 1e6, static_cast<double>(endAt - swapAt) / 1e6);
+                std::fflush(stdout);
+            }
         }
         rlImGuiShutdown(); // the F12 debugger sets ImGui up again later
         std::printf("[STAR] launcher: %s\n", state.result == Result::Play ? "play" : state.result == Result::Restart ? "updated" : "quit");

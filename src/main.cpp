@@ -784,6 +784,7 @@ int main(int argc, char *argv[])
             int code = kExitOk;
             return checkDisc(image, elf, code);
         };
+        star::turnWindowGhostingOff(); // (no "Not Responding" ghost over the launcher either: window_watch.cpp)
         const star::launcher::Result chosen = star::launcher::run(context, disc);
         if (chosen == star::launcher::Result::Restart)
         {

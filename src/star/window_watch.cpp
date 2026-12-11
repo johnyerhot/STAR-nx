@@ -25,10 +25,20 @@ namespace star
     // and then although its loop takes messages every frame, and then shows its ghost copy over the picture. As there,
     // ghosting is turned off for the process, and a watcher notes what was true when the flag was raised: the loop's
     // last message pump (ps2_host_display::hostLoopHeartbeat) and whether the window answers a sent message.
-    void startWindowWatch()
+    // STAR 2026-12-05 (the user's report: with the launcher open, a click on another monitor and a click back into the
+    // launcher, and a few seconds later the launcher "crashed": Windows' log has "stopped interacting with Windows and
+    // was closed" three times, the launcher's own log nothing). The launcher's window is the game's window, opened
+    // before the watch below starts, so it still had the ghost: turned off before the launcher opens too (main.cpp).
+    // The launcher notes the flag itself, with its loop's state (launcher.cpp, watchLoop).
+    void turnWindowGhostingOff()
     {
         if (const char *ghosting = std::getenv("STAR_WINDOW_GHOSTING"); !ghosting || *ghosting != '1')
             DisableProcessWindowsGhosting();
+    }
+
+    void startWindowWatch()
+    {
+        turnWindowGhostingOff();
         std::thread([]
                     {
                         struct Find
@@ -122,6 +132,7 @@ namespace star
 namespace star
 {
     void startWindowWatch() {}
+    void turnWindowGhostingOff() {}
     bool screenRefresh(long long &, long long &) { return false; }
     void enableFineTimers() {}
 }
