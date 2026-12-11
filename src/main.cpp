@@ -1,12 +1,15 @@
 // STAR.exe: Shadow Tower Abyss (SLPS-25217, English-patched) start-up.
 //
-// Checks the player's disc image (the boot program's SHA-256 must match the one the code was recompiled from),
+// Checks the player's disc image (the boot program's SHA-256 against the one the code was recompiled from; a modified
+// version of the game is told from another disc, and warned of where its code differs: checkDisc),
 // points the runtime at it, applies the runtime defaults the God Hand: Rearmed / Urban Reign / SotC ports ship with, and
 // runs the recompiled game. Modelled on GHR's src/main.cpp, without GHR's game-specific parts.
 //
-// usage: STAR [--iso <disc image>] [--hidden] [--seconds <n>]
+// usage: STAR [--iso <disc image>] [--start-anyway] [--hidden] [--seconds <n>]
 //   --iso       the disc image (.iso or .chd), straight into the game; without it the launcher shows first (the disc
 //               image of the settings file, else the STAR_ISO environment variable); a hidden run takes STAR_ISO
+//   --start-anyway  with --iso: a modified version whose program's code differs is started all the same (the
+//               launcher's "Start anyway" button); without it such a disc is refused with exit code 3
 //   --hidden    no visible window, no sound (test runs)
 //   --seconds   stop after n seconds (test runs; exit code 124)
 // exit codes: 0 ok, 1 init failed, 2 no disc, 3 wrong disc, 124 time limit
@@ -412,11 +415,23 @@ namespace
     // and whether in the code or the data after it: what tells whether another version of the game (another revision
     // of the English patch, a translation made on it, the untranslated Japanese disc) could be supported, without
     // anyone sending a disc or a file. Written once for each program met.
-    void describeProgramDifference(const std::vector<uint8_t> &elf, const std::string &hash)
+    // STAR 2026-12-11: also what the check goes by (checkDisc). STAR runs its own translation of the English-patched
+    // program's code and takes everything else from the disc. So a program of the same size and lay-out whose code
+    // pieces are that program's plays as it is, with whatever it changes in the data; where code pieces differ, or
+    // the lay-out, those changes cannot take effect and the player is warned. (The first piece, which holds the
+    // headers and the first of the code, is called code as a whole; the piece in which the code ends goes by its
+    // code's own fingerprint, disc_pieces.h; what lies after the loaded part is never loaded and counts for nothing.)
+    struct ProgramDifference
+    {
+        unsigned differ = 0, code = 0, data = 0, head = 0, tail = 0; // pieces; head: the first one, tail: after the loaded part
+        bool layout = false;                                         // another size, or another loaded part
+        bool inCode() const { return code != 0u || head != 0u || layout; }
+    };
+
+    ProgramDifference describeProgramDifference(const std::vector<uint8_t> &elf, const std::string &hash)
     {
         static std::string told;
-        if (hash == told)
-            return;
+        const bool tell = hash != told; // (the log's lines once for each program met; the counts every time)
         told = hash;
         namespace disc = star::disc;
         // where the player's program is loaded from and to (its first program header), if it can be read
@@ -439,7 +454,7 @@ namespace
                 }
             }
         }
-        unsigned differ = 0, code = 0, data = 0, outside = 0;
+        ProgramDifference found;
         std::string runs;
         int runsListed = 0;
         long long runFrom = -1, runTo = -1; // file offsets of the run of differing pieces being gathered
@@ -470,50 +485,78 @@ namespace
                 closeRun();
                 continue;
             }
-            ++differ;
-            if (from < loadOffset || from >= static_cast<size_t>(loadOffset) + loadSize)
-                ++outside;
-            else if (loadAddress + (from - loadOffset) < disc::kCodeEnd)
-                ++code;
+            ++found.differ;
+            // (the piece in which the code ends goes by the fingerprint of its code alone: a change in the data right
+            // after the code is one in the data)
+            const bool codeEndSame = !ownLayout && i == disc::kCodeEndPiece && disc::kCodeEndBytes != 0u && size >= disc::kCodeEndBytes &&
+                                     star::Sha256::hex(elf.data() + from, disc::kCodeEndBytes).compare(0, 16, disc::kCodeEndPrint) == 0;
+            if (from < loadOffset)
+                ++found.head;
+            else if (from >= static_cast<size_t>(loadOffset) + loadSize)
+                ++found.tail;
+            else if (loadAddress + (from - loadOffset) < disc::kCodeEnd && !codeEndSame)
+                ++found.code;
             else
-                ++data;
+                ++found.data;
             if (runFrom < 0)
                 runFrom = static_cast<long long>(from);
             runTo = static_cast<long long>(std::min<size_t>(from + disc::kPieceSize, std::max<size_t>(elf.size(), from + 1u)));
         }
         closeRun();
+        found.layout = ownLayout || elf.size() != disc::kProgramSize;
+        if (!tell)
+            return found;
         char line[400];
         std::snprintf(line, sizeof(line),
                       "[disc] the program differs from STAR's in %u of %u pieces of 4 KB: %u in the code (0x%x-0x%x), %u in the data after it, "
                       "%u outside the loaded part; its size %zu bytes (STAR's %u)%s",
-                      differ, disc::kPieces, code, disc::kLoadAddress, disc::kCodeEnd, data, outside, elf.size(), disc::kProgramSize,
-                      ownLayout ? "; it is laid out otherwise (another loaded part), so the addresses are its own" : "");
+                      found.differ, disc::kPieces, found.code, disc::kLoadAddress, disc::kCodeEnd, found.data, found.head + found.tail, elf.size(),
+                      disc::kProgramSize, ownLayout ? "; it is laid out otherwise (another loaded part), so the addresses are its own" : "");
         say(line);
         if (!runs.empty())
             say("[disc] the pieces that differ: " + runs + (runsListed > 40 ? " and " + std::to_string(runsListed - 40) + " more runs" : ""));
         if (elf.size() != disc::kProgramSize)
             say("[disc] the size differs: everything after the first difference may only be moved, not changed");
+        return found;
     }
 
-    // Opens the disc image and checks SYSTEM.CNF and the boot program's hash: "" when it is the disc STAR is made for,
-    // else what is wrong, in the player's words (the launcher shows it). The program is left in elf.
-    std::string checkDisc(const fs::path &iso, std::vector<uint8_t> &elf, int &code)
+    // What checkDisc says of a disc image, in the player's words (the launcher shows them). problem: it cannot be
+    // played, and why. Otherwise it is Shadow Tower Abyss. notice: with a program whose data differs from the
+    // English-patched one's: played as it is. warning: with a program whose code or lay-out differs: played only at
+    // the player's word (the launcher's "Start anyway", --start-anyway). All three empty: the disc STAR is made for.
+    struct DiscCheck
+    {
+        std::string problem, notice, warning;
+    };
+    // STAR 2026-12-11 (the user: "add a warning with a 'start anyway' button"; one player had asked to play a Spanish
+    // translation made on the English patch, which the check refused). Until then every other program was refused.
+    // ("a different version", not "a modified one": the untranslated Japanese disc is told the same way)
+    constexpr const char *kModifiedNotice =
+        "Its program's data differs from the English patch STAR is made for. STAR has not been tested with it.";
+    constexpr const char *kModifiedWarning =
+        "A different version of Shadow Tower Abyss: its program's code differs from the English-patched one STAR is made for. STAR "
+        "runs the English-patched code regardless, so this version may not work as intended.";
+    constexpr const char *kModifiedLayout = " Its program is also laid out differently, so it will most likely not start.";
+
+    // Opens the disc image and checks SYSTEM.CNF and the boot program's hash. The program is left in elf; code is
+    // what the process ends with when the disc cannot be played.
+    DiscCheck checkDisc(const fs::path &iso, std::vector<uint8_t> &elf, int &code)
     {
         PS2CdImage &image = PS2CdImage::instance();
         code = kExitBadDisc;
         if (!image.open(iso))
         {
             code = kExitNoDisc;
-            return "This file cannot be read as a disc image (ISO or CHD).";
+            return {"This file cannot be read as a disc image (ISO or CHD).", {}, {}};
         }
         std::vector<uint8_t> cnf;
         if (!readWholeFile(image, "SYSTEM.CNF", cnf))
-            return "This is not a PlayStation 2 game disc (it has no SYSTEM.CNF).";
+            return {"This is not a PlayStation 2 game disc (it has no SYSTEM.CNF).", {}, {}};
         const std::string cnfText(cnf.begin(), cnf.end());
         if (cnfText.find(kBootCnfLine) == std::string::npos)
-            return std::string("This is another game's disc, not Shadow Tower Abyss (") + kSerial + ").";
+            return {std::string("This is another game's disc, not Shadow Tower Abyss (") + kSerial + ").", {}, {}};
         if (!readWholeFile(image, kBootElf, elf))
-            return std::string("This disc image has no ") + kBootElf + " (its program).";
+            return {std::string("This disc image has no ") + kBootElf + " (its program).", {}, {}};
         // STAR_TEST_ELF_POKE=<hex address>:<hex byte>,... (a test of describeProgramDifference): those bytes of the
         // program changed as it is read
         if (const char *poke = std::getenv("STAR_TEST_ELF_POKE"); poke && *poke)
@@ -536,24 +579,39 @@ namespace
         {
             say(std::string(kBootElf) + " sha256 " + hash + " differs from the English-patched program STAR was built from (" +
                 kBootElfSha256 + ")");
-            describeProgramDifference(elf, hash);
-            return "This is Shadow Tower Abyss, but not with the English patch STAR is made for (its program differs).";
+            const ProgramDifference found = describeProgramDifference(elf, hash);
+            code = kExitOk;
+            if (!found.inCode())
+                return {{}, kModifiedNotice, {}};
+            return {{}, {}, std::string(kModifiedWarning) + (found.layout ? kModifiedLayout : "")};
         }
         say(std::string(kBootElf) + " sha256 " + hash + " (matches)");
         code = kExitOk;
-        return std::string();
+        return {};
     }
 
-    // checkDisc, then the program written to cacheDir.
-    int prepareDisc(const fs::path &iso, const fs::path &cacheDir, fs::path &bootElfPath)
+    // checkDisc, then the program written to cacheDir. startAnyway: the player's word for a disc with a warning.
+    int prepareDisc(const fs::path &iso, const fs::path &cacheDir, fs::path &bootElfPath, bool startAnyway)
     {
         std::vector<uint8_t> elf;
         int code = kExitOk;
-        if (const std::string problem = checkDisc(iso, elf, code); !problem.empty())
+        const DiscCheck check = checkDisc(iso, elf, code);
+        if (!check.problem.empty())
         {
-            say(star::logName(iso) + ": " + problem); // (the file's name only: logs get posted with bug reports)
+            say(star::logName(iso) + ": " + check.problem); // (the file's name only: logs get posted with bug reports)
             return code;
         }
+        // (the log says which it was: a bug report from a modified version is told by these lines)
+        if (!check.warning.empty() && !startAnyway)
+        {
+            say(star::logName(iso) + ": " + check.warning);
+            say("not started: \"Start anyway\" in the launcher starts it, or --start-anyway beside --iso");
+            return kExitBadDisc;
+        }
+        if (!check.warning.empty())
+            say("[disc] a different version, STARTED ANYWAY at the player's word: " + check.warning);
+        else if (!check.notice.empty())
+            say(std::string("[disc] a different version, played as it is: ") + check.notice);
         std::error_code error;
         fs::create_directories(cacheDir, error);
         bootElfPath = cacheDir / kBootElf;
@@ -740,6 +798,7 @@ int main(int argc, char *argv[])
     }
     fs::path iso;
     bool hidden = false;
+    bool startAnyway = false; // a modified version whose code differs is started (the launcher's button, --start-anyway)
     int seconds = 0;
     std::string updatedFrom; // --updated <version>: started by the launcher's update (star/update.h), which was that version
     for (int i = 1; i < argc; ++i)
@@ -751,11 +810,13 @@ int main(int argc, char *argv[])
             updatedFrom = argv[++i];
         else if (arg == "--hidden")
             hidden = true;
+        else if (arg == "--start-anyway")
+            startAnyway = true;
         else if (arg == "--seconds" && i + 1 < argc)
             seconds = std::atoi(argv[++i]);
         else
         {
-            std::cout << "usage: STAR [--iso <disc image>] [--hidden] [--seconds <n>]\n";
+            std::cout << "usage: STAR [--iso <disc image>] [--start-anyway] [--hidden] [--seconds <n>]\n";
             return kExitInitFailed;
         }
     }
@@ -801,7 +862,8 @@ int main(int argc, char *argv[])
         {
             std::vector<uint8_t> elf;
             int code = kExitOk;
-            return checkDisc(image, elf, code);
+            const DiscCheck found = checkDisc(image, elf, code);
+            return star::launcher::DiscCheck{found.problem, found.notice, found.warning};
         };
         star::turnWindowGhostingOff(); // (no "Not Responding" ghost over the launcher either: window_watch.cpp)
         const star::launcher::Result chosen = star::launcher::run(context, disc);
@@ -820,6 +882,7 @@ int main(int argc, char *argv[])
             return kExitOk;
         }
         iso = disc;
+        startAnyway = true; // (the launcher's Play for a disc with a warning is its "Start anyway" button)
     }
 #endif
     if (iso.empty())
@@ -856,7 +919,7 @@ int main(int argc, char *argv[])
         swings = "flick";
 
     fs::path bootElfPath;
-    if (const int code = prepareDisc(iso, cacheDir, bootElfPath); code != kExitOk)
+    if (const int code = prepareDisc(iso, cacheDir, bootElfPath, startAnyway); code != kExitOk)
         return code;
 
     PS2Runtime::IoPaths paths;

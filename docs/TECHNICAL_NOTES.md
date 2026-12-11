@@ -10,18 +10,32 @@ code of the game. Function names like `FUN_001c4760` are Ghidra's: the number is
 
 **Every address in this file is for one program only:** `SLPS_252.17` from the Japanese disc (SLPS-25217) with the
 2011 English fan patch, 1,056,944 bytes, SHA-256
-`3c2097cd15ae6957ce7dfd5c424a073156ac22eb9ef21a744dc2f34ded12c6d8`. STAR refuses any other program at start-up
-(`checkDisc` in `src/main.cpp`). The unpatched Japanese program was never tried. Only the program is checked: the
-game's text is in `TARGET/STAZ.STZ`, which STAR does not look at.
+`3c2097cd15ae6957ce7dfd5c424a073156ac22eb9ef21a744dc2f34ded12c6d8`. It is the program STAR's code was translated
+from and the only one STAR has been tested with (`checkDisc` in `src/main.cpp`). The unpatched Japanese program
+was never tried. Only the program is checked: the game's text is in `TARGET/STAZ.STZ`, which STAR does not look at.
 
 **Another version of the program** (another revision of the English patch, a translation made on top of it, the
-unpatched Japanese disc): when STAR refuses one, the log (`logs/play_last.log`) says which 4 KB pieces of it differ
-from the supported program, by address, and whether they lie in the code (up to `0x1ef700`) or in the data after it
-(`[disc]` lines; `src/star/disc_pieces.h` holds the supported program's fingerprints, made by
-`tools/disc_pieces.py`; no game data). Data only: such a version could run on the same translated code, with the
-English-only text fixes switched off for it. Code: it needs a translation of its own, and every fix checked
-against it. `STAR_TEST_ELF_POKE=<hex address>:<hex byte>,...` changes bytes of the program as it is read, to test
-this.
+unpatched Japanese disc). STAR runs its own translation of the supported program's code whatever the disc holds,
+and takes everything else from the disc: the program's data (the disc's own program is loaded into the game's
+memory) and every file. So what another version changes in the data is in play, and what it changes in the code is
+not. Since 0.9.4 the check goes by that; until then every other program was refused. It compares the program with
+the supported one in 4 KB pieces (`src/star/disc_pieces.h` holds the supported program's fingerprints, made by
+`tools/disc_pieces.py`; no game data) and writes to the log (`logs/play_last.log`, `[disc]` lines) which pieces
+differ, by address, and whether they lie in the code (up to `0x1ef700`) or in the data after it. Then:
+
+- **Data only**, the same size and lay-out: it is played as it is. The launcher says that STAR has not been tested
+  with it, and the log says "a different version, played as it is".
+- **Code**, or another size or lay-out: the launcher shows a warning and its Play button reads "Start anyway". A
+  start with `--iso` needs `--start-anyway` beside it and ends with exit code 3 without. The log says "STARTED
+  ANYWAY", so a bug report from such a version is known as one. With another lay-out every address is another, and
+  the game will most likely not start.
+
+The first piece, which holds the headers and the first of the code, counts as code as a whole. The piece in which
+the code ends has a second fingerprint, of its code alone, so a change in the data right after the code is one in
+the data. What lies after the loaded part is never loaded and counts for nothing. The fixes were all made against
+the supported program: the text fixes look for the English patch's own damaged texts and leave any other text as
+it is, but nothing else was looked at with another version. `STAR_TEST_ELF_POKE=<hex address>:<hex byte>,...`
+changes bytes of the program as it is read, to test this.
 
 ## Contents
 
@@ -937,7 +951,8 @@ Most of STAR was built by an assistant that cannot see the screen or press a key
 5. **Test in more than one map,** and where the player actually plays. Two "fixes" worked only in the one scene
    they were tested in.
 
-A run is hidden with `--hidden`, capped with `--seconds <n>` (exit code 124), and takes `--iso <path>`. Hidden runs
+A run is hidden with `--hidden`, capped with `--seconds <n>` (exit code 124), and takes `--iso <path>`
+(`--start-anyway` beside it for another version of the game whose code differs). Hidden runs
 do not read the settings file (unless `STAR_TEST_SETTINGS=1`) and play on a copy of the memory cards.
 **Test output piles up fast** (uncompressed pictures): delete it when a test is done.
 
@@ -966,7 +981,7 @@ Switches used most (environment variables; hundreds more are named in code comme
 | `PS2X_GS_RENDERER=native` + `PS2X_GS_TRACE=<tick>:<count>:<file>` | A list of every draw of a frame |
 | `PS2X_GAME_MENU_OPEN_AT=<ticks>`, `STAR_MENU_PAGE_FIRST=<page>` | Open the F2 menu by itself on a page |
 | `STAR_SETTINGS=<file>` | Another settings file, so a test never touches the player's |
-| `STAR_TEST_ELF_POKE=<hex address>:<hex byte>,...` | The game's program changed as it is read: the refusal and its `[disc]` lines |
+| `STAR_TEST_ELF_POKE=<hex address>:<hex byte>,...` | The game's program changed as it is read: the check of another version and its `[disc]` lines |
 | `STAR_UPDATE_API=<url>`, `STAR_UPDATE_AS=<version>`, `STAR_LAUNCHER_UPDATE=1` | The update: ask a test server, take itself for another version, click Update by itself |
 | `STAR_LAUNCHER_SHOT=<png>` (+ `_PAGE` 0-4, `_SUBTAB`, `_SCROLL`, `_PRESET`, `_SET`, `_CONTROLS`, `_BIND`, `_PAD`, `_JOY`, `_SHOT_AT`) | Pictures and actions in the launcher |
 | `PS2X_TEST_JOYSTICK=<name>[\|<name>]` | A virtual controller SDL does not know (several: in that order) |

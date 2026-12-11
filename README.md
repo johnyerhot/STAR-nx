@@ -4,8 +4,9 @@ A native Windows version of **Shadow Tower Abyss** (FromSoftware, PlayStation 2,
 recompilation: the game's own PS2 program is translated into a PC program once, instead of being emulated while
 you play.
 
-STAR contains **no game data**. You need your own disc image of the game. It has only been tested with the
-English-patched version of SLPS-25217 (the Japanese release), and it accepts no other version.
+STAR contains **no game data**. You need your own disc image of the game. It is made for the English-patched
+version of SLPS-25217 (the Japanese release) and has only been tested with that one. A different version of the
+same game, such as another translation built on the patch, can be started with a warning.
 
 This is an unofficial fan project made with AI assistance. It is not affiliated with or endorsed by FromSoftware
 or Sony.
@@ -44,7 +45,12 @@ Presets:
 - Windows 10 or 11, 64-bit.
 - A graphics card with Vulkan support.
 - A disc image (ISO or CHD) of the Japanese release, **SLPS-25217**, with the **2011 English fan translation patch**
-  applied. STAR checks the disc's program when you choose it and refuses any other version.
+  applied. STAR checks the disc's program when you choose it.
+- A different version of the same game is not supported, but it is no longer refused. STAR always runs the
+  English-patched version's program code and takes everything else from your disc. So where only the data of a
+  version's program differs, it plays as it is, with a note that it has not been tested. Where its code differs,
+  the launcher warns you that those changes have no effect and the game may not work as intended, and the Play
+  button reads **Start anyway**.
 
 STAR has so far been tested on one PC. Reports from other setups are welcome.
 

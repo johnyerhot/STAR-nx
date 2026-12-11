@@ -169,6 +169,8 @@ namespace star::launcher
             int chosen = -1; // the preset chosen (the file's "preset" line), -1 = Custom
             fs::path disc;
             std::string discProblem; // "" = it can be played
+            std::string discNotice;  // a modified version, played as it is: said beside "Ready"
+            std::string discWarning; // a modified version whose code differs: Play reads "Start anyway"
             ImFont *font = nullptr;
             float unit = 1.0f;
             std::string saveNote; // a failed write
@@ -247,12 +249,20 @@ namespace star::launcher
                                                                                   : "Could not write " + utf8(state.context->settingsFile);
         }
 
+        void checkDisc(State &state)
+        {
+            const DiscCheck found = state.disc.empty() ? DiscCheck() : state.context->checkDisc(state.disc);
+            state.discProblem = found.problem;
+            state.discNotice = found.notice;
+            state.discWarning = found.warning;
+        }
+
         void useDisc(State &state, const fs::path &disc)
         {
             state.disc = disc;
             {
                 const LoopPause pause; // (a disc image's check reads from the disc: no stand-still of the loop's own)
-                state.discProblem = disc.empty() ? std::string() : state.context->checkDisc(disc);
+                checkDisc(state);
             }
             if (!disc.empty() && state.discProblem.empty())
                 save(state, true);
@@ -438,6 +448,19 @@ namespace star::launcher
                 note("For support, contact the creator or open an issue on STAR's GitHub page, and attach the file "
                      "play_last.log from STAR's logs folder.");
             }
+            else if (!state.discWarning.empty())
+            {
+                // (2026-12-11, the user: "add a warning with a 'start anyway' button": a modified version whose code
+                // differs was refused until then; where to report is said as for a refused disc)
+                textColored(kAsk, state.discWarning.c_str());
+                note("For support, contact the creator or open an issue on STAR's GitHub page, and attach the file "
+                     "play_last.log from STAR's logs folder.");
+            }
+            else if (!state.discNotice.empty())
+            {
+                textColored(kGood, "Ready: Shadow Tower Abyss (SLPS-25217), a different version.");
+                note(state.discNotice.c_str());
+            }
             else
                 textColored(kGood, "Ready: Shadow Tower Abyss (SLPS-25217) with the English patch.");
             if (ImGui::Button(state.disc.empty() ? "Choose..." : "Choose another...", ImVec2(px(state, 170.0f), 0.0f)))
@@ -497,15 +520,30 @@ namespace star::launcher
             note("Presets leave speeds, mouse buttons and the Debug page as they are.");
         }
 
+        // Whether Play can be pressed (ready), or an update is in the way (busy).
+        void playState(const State &state, bool &ready, bool &busy)
+        {
+            // (not while an update is being downloaded or put in place: the game would start as half of each version)
+            const update::Stage updating = state.updates ? state.updates->view().stage : update::Stage::Idle;
+            busy = updating == update::Stage::Downloading || updating == update::Stage::Installing || updating == update::Stage::Installed;
+            ready = !state.disc.empty() && state.discProblem.empty() && !busy;
+        }
+
+        // The height drawButtons takes at the bottom of the left column.
+        float buttonsHeight(const State &state)
+        {
+            bool ready = false, busy = false;
+            playState(state, ready, busy);
+            return px(state, 48.0f) + ImGui::GetTextLineHeightWithSpacing() * (ready || busy ? 1.0f : 2.0f) + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+        }
+
         // Play and Quit at the bottom of the left column.
         void drawButtons(State &state)
         {
             const float tall = px(state, 48.0f), spacing = ImGui::GetStyle().ItemSpacing.x;
             const float width = ImGui::GetContentRegionAvail().x, quit = std::floor(width * 0.3f);
-            // (not while an update is being downloaded or put in place: the game would start as half of each version)
-            const update::Stage updating = state.updates ? state.updates->view().stage : update::Stage::Idle;
-            const bool busy = updating == update::Stage::Downloading || updating == update::Stage::Installing || updating == update::Stage::Installed;
-            const bool ready = !state.disc.empty() && state.discProblem.empty() && !busy;
+            bool ready = false, busy = false;
+            playState(state, ready, busy);
             const float lines = ImGui::GetTextLineHeightWithSpacing() * (ready || busy ? 1.0f : 2.0f);
             const float top = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y - tall - lines - ImGui::GetStyle().ItemSpacing.y;
             if (top > ImGui::GetCursorPosY())
@@ -521,7 +559,8 @@ namespace star::launcher
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kRedHot);
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, kRedDark);
             ImGui::PushFont(nullptr, px(state, 25.0f));
-            if (ImGui::Button("Play", ImVec2(width - quit - spacing, tall)) && ready)
+            // (a disc with a warning: the button says what pressing it means, and main takes Play as the player's word)
+            if (ImGui::Button(state.discWarning.empty() ? "Play###play" : "Start anyway###play", ImVec2(width - quit - spacing, tall)) && ready)
             {
                 save(state, true);
                 state.result = Result::Play;
@@ -1473,7 +1512,7 @@ namespace star::launcher
             state.custom = options::decodeCustom(options::encodeCustom(state.values));
         state.disc = disc;
         if (!disc.empty())
-            state.discProblem = context.checkDisc(disc);
+            checkDisc(state);
 
         // The game's window (PS2Runtime::initialize keeps it: ps2_host_display::openHostWindow), with its flags.
         SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_ALWAYS_RUN | (ps2_host_display::vsyncEnabled() ? FLAG_VSYNC_HINT : 0u));
@@ -1506,7 +1545,11 @@ namespace star::launcher
                 state.font = io.Fonts->AddFontFromFileTTF(utf8(font).c_str(), 20.0f);
         }
         applyStyle();
-        std::printf("[STAR] launcher: shown (disc image %s)\n", state.disc.empty() ? "none" : state.discProblem.empty() ? "ready" : "not usable");
+        std::printf("[STAR] launcher: shown (disc image %s)\n", state.disc.empty()           ? "none"
+                    : !state.discProblem.empty() ? "not usable"
+                    : !state.discWarning.empty() ? "a different version with a warning"
+                    : !state.discNotice.empty()  ? "ready, a different version"
+                                                 : "ready");
         std::fflush(stdout);
         // Tests: STAR_LAUNCHER_SHOT=<file.png> saves the window's picture at frame 30 and then quits, or plays with
         // STAR_LAUNCHER_PLAY=1; STAR_LAUNCHER_PAGE=1 opens Gameplay, 2 Experimental, 3 Debug, 4 Updates;
@@ -1637,9 +1680,17 @@ namespace star::launcher
                 const float tall = ImGui::GetContentRegionAvail().y;
                 if (ImGui::BeginChild("##side", ImVec2(side, tall), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
                 {
-                    drawHeader(state);
-                    drawDisc(state);
-                    drawPresets(state);
+                    // (2026-12-11: what stands above the buttons scrolls when it does not fit, so the buttons always
+                    // show. A disc's warning is long, and its "Start anyway" lay below the window's edge; so did the
+                    // greyed Play of a refused disc before, which nobody missed.)
+                    if (ImGui::BeginChild("##sideTop", ImVec2(0.0f, std::max(px(state, 120.0f), ImGui::GetContentRegionAvail().y - buttonsHeight(state))),
+                                          ImGuiChildFlags_NavFlattened))
+                    {
+                        drawHeader(state);
+                        drawDisc(state);
+                        drawPresets(state);
+                    }
+                    ImGui::EndChild();
                     drawButtons(state);
                 }
                 ImGui::EndChild();

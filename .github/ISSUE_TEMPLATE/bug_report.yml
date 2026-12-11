@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for taking the time. The more of this you can fill in, the faster a bug can be found.
-        STAR needs the English-patched Japanese disc (SLPS-25217); other versions are refused by the launcher and cannot be supported.
+        STAR is made for the English-patched Japanese disc (SLPS-25217). If the launcher called your disc a different version, say which one it is: those are untested, and a bug in one may not be fixable.
   - type: textarea
     id: what
     attributes:
