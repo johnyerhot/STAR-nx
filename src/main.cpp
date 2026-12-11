@@ -529,7 +529,7 @@ namespace
         std::string problem, notice, warning;
     };
     // STAR 2026-12-11 (the user: "add a warning with a 'start anyway' button"; one player had asked to play a Spanish
-    // translation made on the English patch, which the check refused). Until then every other program was refused.
+    // translation of the game, which the check refused). Until then every other program was refused.
     // ("a different version", not "a modified one": the untranslated Japanese disc is told the same way)
     constexpr const char *kModifiedNotice =
         "Its program's data differs from the English patch STAR is made for. STAR has not been tested with it.";
