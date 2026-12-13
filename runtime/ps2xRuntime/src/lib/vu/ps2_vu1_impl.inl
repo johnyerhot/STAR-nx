@@ -3618,6 +3618,22 @@ struct VU1InterpreterAccess
         else
         {
             product = _mm_mul_ps(s, t);
+#if defined(__aarch64__)
+            // Without sticky bits on ARM64, no check before the sum: a lane whose product saturates (under round toward
+            // zero the product then is +-FLT_MAX) takes that product, with the sign it has in the sum, instead of the
+            // sum. That is fmacExact's result where the sum overflows (Urban Reign's ACC = -FLT_MAX case below) or the
+            // accumulator has the same sign; it differs only where an opposite accumulator brings the sum back in
+            // range. The check (a compare moved to a core register, ~5 instructions per MADD) cost ~1 game fps at
+            // stock clock (Dec 13).
+            if constexpr (productSum && !Sticky)
+            {
+                const float32x4_t plain = K == FK::Madd ? vaddq_f32(a, product) : vsubq_f32(a, product);
+                const uint32x4_t saturated = vcageq_f32(product, vdupq_n_f32(std::numeric_limits<float>::max()));
+                result = vbslq_f32(saturated, K == FK::Madd ? product : vnegq_f32(product), plain);
+            }
+            else
+#endif
+            {
             if constexpr (productSum)
             {
                 const __m128 absProduct = _mm_and_ps(product, _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF)));
@@ -3632,6 +3648,7 @@ struct VU1InterpreterAccess
                 result = _mm_add_ps(a, product);
             else
                 result = _mm_sub_ps(a, product);
+            }
         }
         if constexpr (cross)
             result = _mm_and_ps(result, destMask(0xEu));
