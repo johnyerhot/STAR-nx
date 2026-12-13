@@ -70,10 +70,10 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 - MADD saturation check (Dec 13, stock clock, 26.4 fps with the branch): removing it (experiment only) gave 27.4 fps,
   VU 527 vs 574 samples per frame. Branch-free replacements gave nothing: a fused multiply-add in saturated lanes
-  (26.3; it lengthens the accumulator chain) and a select of +-FLT_MAX by the product's sign (26.4). Likely the
-  no-check gain is GCC contracting `_mm_mul_ps` + `_mm_add_ps` into one fmla once the product has no other use (fused
-  rounding, slightly different results). To test: an explicit vfmaq in the non-saturated path, or -ffp-contract=off
-  on the no-check build.
+  (26.3; it lengthens the accumulator chain) and a select of +-FLT_MAX by the product's sign (26.4). The build uses
+  -ffp-contract=off (no fusing), so the cost is the ~5 extra instructions per MADD, branch or select. **Next try:**
+  under round toward zero a saturated product already is +-FLT_MAX, so `vbslq_f32(vcageq_f32(product, FLT_MAX),
+  product (Msub: -product), a +- product)`: 2-3 instructions, same results as the sign select.
 - Core placement `STAR_CORES=GameThread=0,GIFThread=0,VUThread=1,GSThread=2,IOPThread=2` (stock): 26.4 → 23.9 fps,
   GIF busy doubled. The default placement stays.
 - `-O3` on VU1 code; a shorter IOP idle spin; `PS2X_MTVU_VBLANK_WAIT=0`.
