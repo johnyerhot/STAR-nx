@@ -3621,8 +3621,9 @@ struct VU1InterpreterAccess
             if constexpr (productSum)
             {
                 const __m128 absProduct = _mm_and_ps(product, _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF)));
-                if ((static_cast<uint32_t>(_mm_movemask_ps(_mm_cmpge_ps(absProduct, _mm_set1_ps(std::numeric_limits<float>::max())))) &
-                     kRev4[dest]) != 0u)
+                // signAnyIn, not movemask: on ARM64 one reduction instead of a shift, a shift by a vector and an add
+                // across, ahead of every MADD's result (Dec 13: the VU thread's hottest samples).
+                if (signAnyIn(_mm_cmpge_ps(absProduct, _mm_set1_ps(std::numeric_limits<float>::max())), dest))
                     return fmacV<K>(vu, ctx, cycle, dest, s0, t0, a, normalized, accZero, accSign, accScalar);
             }
             if constexpr (K == FK::Mul || K == FK::Opmula)
