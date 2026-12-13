@@ -64,7 +64,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | MADD saturation check with `signAnyIn` instead of movemask | 5cb4b42 | stock 25.7 → 26.4 fps |
 | No saturation check before a MADD's sum on ARM64 (select on the product after it) | 72ecff8 | stock 26.4 → 27.3 fps |
 | No frame_double scene walk while smooth motion is off (~8% of the VU thread) | 0dd46cf | stock 27.3 → 27.8 fps |
-| EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | 163bd10 | stock 27.8 → 28.2 fps (one run) |
+| EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | 163bd10 | stock 27.8 → 28.2 fps (28.2, 28.2, 27.9 in three runs) |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
@@ -73,11 +73,11 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 - Dec 13, after 163bd10 (28.2 in one run): flush to zero (FPCR.FZ) for VU runs + divOp without normalizeResult: 27.3,
   VU work per frame up 7% (FZ changes what the VU code does; not kept, and the fast FMACs' comment assuming FTZ is not
-  true on the Switch's VU thread). divOp with a branch-free normalization alone: 27.6. Re-bench 163bd10 first: the
-  28.2 may have been a high run. bench.py sometimes prints no summary (the "measuring end" marker lands inside a
+  true on the Switch's VU thread). divOp with a branch-free normalization alone: 27.6. Same-build noise (163bd10:
+  28.2, 28.2, 27.9) is about +-0.3 fps: a change under ~0.5 fps needs two runs or more. bench.py sometimes prints no summary (the "measuring end" marker lands inside a
   vblank-stats line); the flips rate can be taken from those lines.
 - MADD saturation check: a fused multiply-add in saturated lanes (lengthens the accumulator chain) and a select built
-  from the product's sign bit gave nothing; the select on the product itself (72ecff8) did. Same-build noise ~0.1 fps.
+  from the product's sign bit gave nothing; the select on the product itself (72ecff8) did.
 - Core placement `STAR_CORES=GameThread=0,GIFThread=0,VUThread=1,GSThread=2,IOPThread=2` (stock): 26.4 → 23.9 fps,
   GIF busy doubled. The default placement stays.
 - `-O3` on VU1 code; a shorter IOP idle spin; `PS2X_MTVU_VBLANK_WAIT=0`.
