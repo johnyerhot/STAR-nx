@@ -66,6 +66,8 @@ if(PS2X_IS_VITA)
     endif()
 
     include("${PS2X_VITASDK}/share/vita.cmake" REQUIRED)
+elseif(NINTENDO_SWITCH)
+    # STAR's Switch build: the "raylib" target is switch/raylib_nx (top-level CMakeLists.txt), nothing is fetched.
 else()
     include(FetchContent)
     set(FETCHCONTENT_QUIET FALSE)

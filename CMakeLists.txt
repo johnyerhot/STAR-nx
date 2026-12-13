@@ -39,6 +39,17 @@ else()
     add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=")
 endif()
 
+# Nintendo Switch homebrew (devkitA64 + libnx, switch/cmake/switch-toolchain.cmake): SSE through sse2neon, and a
+# libnx stand-in for the raylib functions the runtime calls (switch/raylib_nx). No launcher, ImGui debugger or SDL3.
+# See switch/README.md.
+if(NINTENDO_SWITCH)
+    set(PS2X_ENABLE_DEBUG_UI OFF CACHE BOOL "" FORCE)
+    set(PS2X_ENABLE_SDL_INPUT OFF CACHE BOOL "" FORCE)
+    add_compile_definitions(USE_SSE2NEON PS2X_SWITCH=1)
+    include_directories(BEFORE "${CMAKE_SOURCE_DIR}/switch/include/x86-intrinsics")
+    add_subdirectory(switch)
+endif()
+
 add_subdirectory(runtime EXCLUDE_FROM_ALL)
 add_subdirectory(src)
 

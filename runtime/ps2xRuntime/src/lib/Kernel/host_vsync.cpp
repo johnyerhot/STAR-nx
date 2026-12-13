@@ -21,6 +21,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__SWITCH__)
+#include <switch.h>
 #else
 #include <time.h>
 #endif
@@ -237,6 +239,12 @@ double ps2xCurrentThreadCpuMs() noexcept
     const auto ticks = [](const FILETIME &t)
     { return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
     return static_cast<double>(ticks(kernel) + ticks(user)) / 10000.0;
+#elif defined(__SWITCH__)
+    // Horizon: the ticks this thread has run, on every core (-1), at the 19.2 MHz system tick.
+    u64 ticks = 0;
+    if (R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, threadGetCurHandle(), static_cast<u64>(-1))))
+        return 0.0;
+    return static_cast<double>(armTicksToNs(ticks)) / 1.0e6;
 #else
     // The calling thread's user + system time, as GetThreadTimes gives it on Windows (PS2X_PACING_STATS).
     timespec t{};
