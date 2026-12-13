@@ -1,5 +1,6 @@
-// STAR's start-up on the Nintendo Switch (switch/README.md): libnx calls userAppInit() before main() and userAppExit()
-// after it, so main.cpp runs as it does on the PC. Here:
+// STAR's start-up on the Nintendo Switch (switch/README.md): libnx calls userAppInit() before main() (and before the
+// C++ constructors: nothing here may start a thread that uses the program's globals) and userAppExit() after it, so
+// main.cpp runs as it does on the PC. Here:
 //   - the program's folder is sdmc:/switch/STAR (main.cpp programDir), and the working folder too;
 //   - the disc image: STAR_ISO, else the first .chd or .iso in that folder;
 //   - the runtime's defaults for the Switch: no whole-image read into memory (PS2X_CD_WARM=0), the renderer
@@ -195,10 +196,20 @@ void userAppInit(void)
     defaultEnv("PS2X_PACING_STATS", "1");
     std::printf("[switch] STAR on Horizon: folder %s, disc image %s\n", kFolder,
                 std::getenv("STAR_ISO") ? std::getenv("STAR_ISO") : "(none: put a .chd or .iso next to STAR.nro)");
-    if (g_benchSeconds > 0)
-        std::thread(benchMain).detach();
-    else if (!g_returnTo.empty())
+    // (the bench thread starts with the game's window, starSwitchWindowUp: this runs before the C++ constructors)
+    if (g_benchSeconds <= 0 && !g_returnTo.empty())
         envSetNextLoad(g_returnTo.c_str(), g_returnTo.c_str()); // (a plain run from the loader goes back to it too)
+}
+
+// raylib_nx.cpp's InitWindow, inside main(): the program is fully up (userAppInit comes before the constructors).
+void starSwitchWindowUp(void)
+{
+    static bool started = false;
+    if (g_benchSeconds > 0 && !started)
+    {
+        started = true;
+        std::thread(benchMain).detach();
+    }
 }
 
 void userAppExit(void)

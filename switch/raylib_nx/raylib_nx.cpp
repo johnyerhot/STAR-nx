@@ -186,11 +186,15 @@ void raylibNxRequestClose(void) { g_closeRequested = true; }
 void raylibNxBenchWalk(bool walk) { g_benchWalk.store(walk); }
 
 // ---------------------------------------------------------------- window
+void starSwitchWindowUp(void) __attribute__((weak)); // switch/star_switch.cpp: the program is up
+
 void InitWindow(int, int, const char *)
 {
     secondsNow();
     padInitOnce();
     g_windowReady = true;
+    if (starSwitchWindowUp)
+        starSwitchWindowUp();
 }
 void CloseWindow(void) { g_windowReady = false; }
 bool WindowShouldClose(void)

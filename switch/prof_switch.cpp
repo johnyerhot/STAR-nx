@@ -214,3 +214,55 @@ void starProfStart(bool force)
         R_FAILED(threadStart(&g_sampler)))
         std::printf("[prof] the sampler thread did not start\n");
 }
+
+// ---------------------------------------------------------------- crashes
+// libnx calls __libnx_exception_handler on its own stack when a thread faults (instead of the system closing the
+// software with no word). It writes what happened to the log (the network log when netlog.txt is there): the fault,
+// pc / lr / the fault address as offsets into the ELF (switch/README.md: build-switch/bin/STAR, addr2line or nm), with
+// names when prof_syms.txt is loaded, and the code addresses found on the thread's stack (a rough call chain: the
+// code is built without frame pointers). Then the program ends as libnx would.
+extern "C" {
+alignas(16) u8 __nx_exception_stack[0x8000];
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
+u32 __nx_exception_ignoredebug = 1;
+
+void __libnx_exception_handler(ThreadExceptionDump *ctx)
+{
+    const uintptr_t base = reinterpret_cast<uintptr_t>(&_start);
+    const auto where = [&](uint64_t a) -> const char *
+    {
+        const uint32_t i = a >= base ? findSymbol(a) : kUnknown;
+        return i == kUnknown ? "?" : symbolName(i);
+    };
+    std::printf("\n[crash] thread %#x: exception %#x (esr %#x) at pc +%#" PRIx64 " %s\n", static_cast<unsigned>(threadGetCurHandle()),
+                ctx->error_desc, ctx->esr, ctx->pc.x - base, where(ctx->pc.x));
+    std::printf("[crash] lr +%#" PRIx64 " %s; fault address %#" PRIx64 "; sp %#" PRIx64 "; image at %#" PRIxPTR "\n",
+                ctx->lr.x - base, where(ctx->lr.x), ctx->far.x, ctx->sp.x, base);
+    for (int r = 0; r < 29; r += 4)
+        std::printf("[crash] x%-2d %016" PRIx64 " %016" PRIx64 " %016" PRIx64 " %016" PRIx64 "\n", r, ctx->cpu_gprs[r].x,
+                    r + 1 < 29 ? ctx->cpu_gprs[r + 1].x : 0, r + 2 < 29 ? ctx->cpu_gprs[r + 2].x : 0,
+                    r + 3 < 29 ? ctx->cpu_gprs[r + 3].x : 0);
+    // the end of STAR's code: the last symbol, or 64 MB
+    const uintptr_t end = base + (g_symbols.empty() ? (64u << 20) : g_symbols.back().addr + 0x1000);
+    const uint64_t *stack = reinterpret_cast<const uint64_t *>(ctx->sp.x & ~uint64_t(7));
+    int shown = 0;
+    for (int i = 0; i < 2048 && shown < 24; ++i)
+    {
+        MemoryInfo info{};
+        u32 page = 0;
+        if (i % 512 == 0 && (R_FAILED(svcQueryMemory(&info, &page, reinterpret_cast<u64>(stack + i))) ||
+                             !(info.perm & Perm_R)))
+            break;
+        const uint64_t v = stack[i];
+        if (v > base && v < end)
+        {
+            std::printf("[crash]   stack +%#" PRIx64 " %s\n", v - base, where(v));
+            ++shown;
+        }
+    }
+    std::fflush(stdout);
+    std::fflush(stderr);
+    svcSleepThread(500'000'000); // the log's last lines out over the network
+    svcBreak(BreakReason_Panic, 0, 0);
+}
+}
