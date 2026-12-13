@@ -182,7 +182,13 @@ namespace
 extern "C" {
 
 // ---------------------------------------------------------------- remote test runs (switch/star_switch.cpp)
-void raylibNxRequestClose(void) { g_closeRequested = true; }
+std::atomic<bool> g_fastExit{false};
+void starSwitchFastExit(void) __attribute__((weak)); // switch/star_switch.cpp
+void raylibNxRequestClose(bool fastExit)
+{
+    g_fastExit = fastExit;
+    g_closeRequested = true;
+}
 void raylibNxBenchWalk(bool walk) { g_benchWalk.store(walk); }
 
 // ---------------------------------------------------------------- window
@@ -199,6 +205,8 @@ void InitWindow(int, int, const char *)
 void CloseWindow(void) { g_windowReady = false; }
 bool WindowShouldClose(void)
 {
+    if (g_closeRequested && g_fastExit && starSwitchFastExit)
+        starSwitchFastExit(); // (the main thread: a bench run ends here, straight back to the loader)
     if (!appletMainLoop())
         g_closeRequested = true;
     return g_closeRequested;

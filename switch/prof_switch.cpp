@@ -35,6 +35,8 @@ namespace
         uint32_t failures = 0;
         std::unordered_map<uint32_t, uint32_t> functions; // symbol index -> samples
         std::unordered_map<uint64_t, uint32_t> callers;   // (function << 32 | caller function) -> samples
+        uint64_t blocked = 0;                             // samples waiting in the kernel
+        std::unordered_map<uint32_t, uint32_t> blockedIn; // the first frame above the waiting that is not a lock or wait
     };
 
     Mutex g_lock;
@@ -60,6 +62,24 @@ namespace
     const char *symbolName(uint32_t index)
     {
         return index < g_symbols.size() ? g_symbols[index].name.c_str() : "?";
+    }
+
+    // Locks, waits and the C library: a blocked sample is put down to the first frame above these.
+    bool isLowLevel(uint32_t index)
+    {
+        if (index == kUnknown)
+            return true;
+        const char *n = symbolName(index);
+        static const char *const kPrefixes[] = {"svc", "mutex", "rmutex", "condvar", "pthread_", "__libc_", "__syscall_",
+                                                "std::condition_variable", "std::mutex", "std::__", "std::unique_lock",
+                                                "std::_V2::condition_variable_any", "__gthread", "_ZN", "abstimespec",
+                                                "std::this_thread", "nanosleep", "usleep", "sleep", "threadWait",
+                                                "waitSingle", "waitObjects", "eventWait", "semaphoreWait", "leventWait",
+                                                "std::counting_semaphore", "std::binary_semaphore", "__aarch64"};
+        for (const char *p : kPrefixes)
+            if (std::strncmp(n, p, std::strlen(p)) == 0)
+                return true;
+        return false;
     }
 
     void loadSymbols()
@@ -97,11 +117,19 @@ namespace
         for (size_t t = 0; t < g_threads.size(); ++t)
         {
             ThreadStats &ts = g_threads[t];
-            if (ts.samples < 200)
+            if (ts.samples + ts.blocked < 200)
                 continue;
             std::vector<std::pair<uint32_t, uint32_t>> top(ts.functions.begin(), ts.functions.end());
             std::sort(top.begin(), top.end(), [](auto &a, auto &b) { return a.second > b.second; });
-            std::printf("[prof] thread %zu: %" PRIu64 " samples\n", t, ts.samples);
+            std::printf("[prof] thread %zu: %" PRIu64 " samples running, %" PRIu64 " waiting\n", t, ts.samples, ts.blocked);
+            {
+                std::vector<std::pair<uint32_t, uint32_t>> waits(ts.blockedIn.begin(), ts.blockedIn.end());
+                std::sort(waits.begin(), waits.end(), [](auto &a, auto &b) { return a.second > b.second; });
+                for (size_t i = 0; i < waits.size() && i < 6; ++i)
+                    if (ts.blocked && 100.0 * waits[i].second / ts.blocked >= 3.0)
+                        std::printf("[prof]   waits %4.1f%% in %s\n", 100.0 * waits[i].second / ts.blocked,
+                                    symbolName(waits[i].first));
+            }
             for (size_t i = 0; i < top.size() && i < 30; ++i)
             {
                 const double pct = 100.0 * top[i].second / static_cast<double>(ts.samples);
@@ -127,6 +155,8 @@ namespace
             ts.samples = 0;
             ts.functions.clear();
             ts.callers.clear();
+            ts.blocked = 0;
+            ts.blockedIn.clear();
         }
         mutexUnlock(&g_lock);
     }
@@ -161,11 +191,26 @@ namespace
                     continue;
                 }
                 ts.failures = 0;
-                // a thread waiting in the kernel is not using the CPU: only samples outside an svc are counted
+                // a thread waiting in the kernel is not using the CPU: counted apart, with what it waits in (the frame
+                // pointer chain: the runtime and STAR's code are built with frame pointers on the Switch)
                 const uint32_t fn = findSymbol(ctx.pc.x);
                 const uint32_t caller = findSymbol(ctx.lr);
                 if (fn != kUnknown && std::strncmp(symbolName(fn), "svc", 3) == 0)
+                {
+                    ++ts.blocked;
+                    uint32_t where = caller;
+                    uint64_t fp = ctx.fp;
+                    for (int depth = 0; depth < 12 && isLowLevel(where); ++depth)
+                    {
+                        if (fp == 0 || (fp & 0xF) || fp < ctx.sp || fp - ctx.sp > (16u << 20))
+                            break;
+                        const uint64_t *frame = reinterpret_cast<const uint64_t *>(fp);
+                        where = findSymbol(frame[1]);
+                        fp = frame[0];
+                    }
+                    ++ts.blockedIn[where];
                     continue;
+                }
                 ++ts.samples;
                 ++ts.functions[fn];
                 ++ts.callers[(static_cast<uint64_t>(fn) << 32) | caller];

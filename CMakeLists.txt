@@ -48,6 +48,9 @@ if(NINTENDO_SWITCH)
     add_compile_definitions(USE_SSE2NEON PS2X_SWITCH=1)
     include_directories(BEFORE "${CMAKE_SOURCE_DIR}/switch/include/x86-intrinsics")
     add_subdirectory(switch)
+    # Frame pointers in the runtime and STAR's own code (not the generated game code): the profiler puts a thread's
+    # waits down to the function that waits (switch/prof_switch.cpp).
+    set(STAR_SWITCH_FRAME_POINTERS -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer)
 endif()
 
 add_subdirectory(runtime EXCLUDE_FROM_ALL)
@@ -69,4 +72,7 @@ if(STAR_PCSX2_GS AND (WIN32 OR (UNIX AND NOT APPLE)))
 elseif(NINTENDO_SWITCH AND TARGET star)
     # No PCSX2 GS on the Switch yet (switch/README.md): its C interface header only, for STAR's menus.
     target_include_directories(star PRIVATE "${CMAKE_SOURCE_DIR}/thirdparty/pcsx2-gs/include")
+    target_compile_options(star PRIVATE ${STAR_SWITCH_FRAME_POINTERS})
+    target_compile_options(ps2_runtime PRIVATE ${STAR_SWITCH_FRAME_POINTERS})
+    target_compile_options(ps2_iop PRIVATE ${STAR_SWITCH_FRAME_POINTERS})
 endif()

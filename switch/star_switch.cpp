@@ -37,7 +37,7 @@ void starProfRegisterThread(Handle handle); // prof_switch.cpp
 void starProfStart(bool force);
 void starProfStop();
 void starProfReport(const char *title);
-extern "C" void raylibNxRequestClose(void);    // raylib_nx.cpp
+extern "C" void raylibNxRequestClose(bool fastExit); // raylib_nx.cpp
 extern "C" void raylibNxBenchWalk(bool walk);
 
 extern "C" int __system_argc; // libnx: what main() gets
@@ -91,6 +91,11 @@ namespace
             __system_argv[__system_argc] = nullptr; // (a slot that held one of ours)
     }
 
+    // Every thread there is besides the main one (the thread wrapper below), for starSwitchFastExit.
+    Mutex g_threadsLock;
+    Handle g_threads[256];
+    int g_threadCount = 0;
+
     void sleepSeconds(int s) { svcSleepThread(static_cast<int64_t>(s) * 1'000'000'000LL); }
 
     void benchMain()
@@ -112,7 +117,7 @@ namespace
             envSetNextLoad(g_returnTo.c_str(), g_returnTo.c_str());
         std::printf("[bench] done: closing%s\n", g_returnTo.empty() ? "" : ", back to the loader");
         std::fflush(nullptr);
-        raylibNxRequestClose();
+        raylibNxRequestClose(true); // the main thread exits at once (starSwitchFastExit)
         sleepSeconds(20);
         std::printf("[bench] the game did not close in 20 s: exit\n");
         std::fflush(nullptr);
@@ -213,6 +218,25 @@ void starSwitchWindowUp(void)
     }
 }
 
+// A bench run's end, on the main thread (raylib_nx.cpp's WindowShouldClose): the program goes straight back to the
+// homebrew loader. An ordinary exit destroys the globals while the runtime's threads (VU1, GS, IOP, audio, vblank)
+// still run, and the loader runs the next .nro in this same process with them: the system closed the software at
+// the end of every bench run. Here the profiler's sampler stops (it would let paused threads go), every other thread
+// is paused for good, and libnx's exit runs without the destructors. The paused threads' kernel objects stay until
+// the loader is quit: a few per run.
+extern "C" void __libnx_exit(int rc) __attribute__((noreturn));
+void starSwitchFastExit(void)
+{
+    starProfStop();
+    std::fflush(nullptr); // (nothing that may take a lock after the pause: another thread may have held it)
+    const Handle self = threadGetCurHandle();
+    mutexLock(&g_threadsLock);
+    for (int i = 0; i < g_threadCount; ++i)
+        if (g_threads[i] != self)
+            svcSetThreadActivity(g_threads[i], ThreadActivity_Paused);
+    __libnx_exit(0);
+}
+
 void userAppExit(void)
 {
     starProfStop();
@@ -240,7 +264,14 @@ int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
         stack_size = kMinThreadStack;
     const int result = __real___syscall_thread_create(thread, func, arg, stack_addr, stack_size);
     if (result == 0 && thread && *thread)
-        starProfRegisterThread(reinterpret_cast<Thread *>(*thread)->handle); // (libnx: Thread is __pthread_t's first member)
+    {
+        const Handle handle = reinterpret_cast<Thread *>(*thread)->handle; // (libnx: Thread is __pthread_t's first member)
+        starProfRegisterThread(handle);
+        mutexLock(&g_threadsLock);
+        if (g_threadCount < 256)
+            g_threads[g_threadCount++] = handle;
+        mutexUnlock(&g_threadsLock);
+    }
     return result;
 }
 
