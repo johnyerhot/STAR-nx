@@ -120,14 +120,16 @@ elseif(NINTENDO_SWITCH)
     # table is asked for up front for the same reason as on Linux.
     target_compile_options(star PRIVATE -fno-strict-aliasing)
     target_link_options(star PRIVATE "LINKER:--undefined=g_ps2RecompiledFunctionTable")
-    target_sources(star PRIVATE "${CMAKE_SOURCE_DIR}/switch/star_switch.cpp")
+    target_sources(star PRIVATE "${CMAKE_SOURCE_DIR}/switch/star_switch.cpp" "${CMAKE_SOURCE_DIR}/switch/prof_switch.cpp")
     target_link_options(star PRIVATE "LINKER:--wrap=__syscall_thread_create")
     target_link_libraries(star PRIVATE nx m)
     # STAR.nro next to the executable (build-switch/bin): the homebrew menu's name, author and version.
     add_custom_command(TARGET star POST_BUILD
         COMMAND "${DEVKITPRO}/tools/bin/nacptool" --create "STAR: Shadow Tower Abyss" "STAR" "0.9.4" "${CMAKE_BINARY_DIR}/bin/STAR.nacp"
         COMMAND "${DEVKITPRO}/tools/bin/elf2nro" "$<TARGET_FILE:star>" "${CMAKE_BINARY_DIR}/bin/STAR.nro" "--nacp=${CMAKE_BINARY_DIR}/bin/STAR.nacp"
-        BYPRODUCTS "${CMAKE_BINARY_DIR}/bin/STAR.nacp" "${CMAKE_BINARY_DIR}/bin/STAR.nro"
+        # prof_syms.txt: the functions' addresses and names, for the profiler on the Switch (switch/prof_switch.cpp)
+        COMMAND sh "${CMAKE_SOURCE_DIR}/switch/make_prof_syms.sh" "${DEVKITPRO}/devkitA64/bin/aarch64-none-elf-nm" "$<TARGET_FILE:star>" "${CMAKE_BINARY_DIR}/bin/prof_syms.txt"
+        BYPRODUCTS "${CMAKE_BINARY_DIR}/bin/STAR.nacp" "${CMAKE_BINARY_DIR}/bin/STAR.nro" "${CMAKE_BINARY_DIR}/bin/prof_syms.txt"
         COMMENT "STAR.nro"
         VERBATIM)
 endif()

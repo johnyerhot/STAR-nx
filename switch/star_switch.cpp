@@ -9,7 +9,8 @@
 //   - every thread created without a stack of its own gets 16 MB, as STAR.exe's main thread on Windows
 //     (/STACK:16777216): guest call chains run on the host stack, and libnx's default is 128 KB. The game thread is a
 //     std::thread (ps2_runtime.cpp), which cannot be given a stack size, so pthread creation is wrapped
-//     (-Wl,--wrap=__syscall_thread_create, switch/CMakeLists.txt).
+//     (-Wl,--wrap=__syscall_thread_create, src/CMakeLists.txt);
+//   - profile.txt in that folder: the sampling profiler (prof_switch.cpp) reports to the log every 20 s.
 
 #include <switch.h>
 
@@ -25,6 +26,9 @@
 #include <string>
 
 namespace fs = std::filesystem;
+
+void starProfRegisterThread(Handle handle); // prof_switch.cpp
+void starProfStart();
 
 namespace
 {
@@ -97,6 +101,8 @@ void userAppInit(void)
     fs::create_directories(kFolder, error);
     chdir(kFolder);
     startNetLog();
+    starProfStart();
+    starProfRegisterThread(envGetMainThreadHandle());
     findDiscImage();
     defaultEnv("PS2X_CD_WARM", "0");
     defaultEnv("PS2X_GS_RENDERER", "null");
@@ -122,7 +128,10 @@ int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
 {
     if (!stack_addr && stack_size < kMinThreadStack)
         stack_size = kMinThreadStack;
-    return __real___syscall_thread_create(thread, func, arg, stack_addr, stack_size);
+    const int result = __real___syscall_thread_create(thread, func, arg, stack_addr, stack_size);
+    if (result == 0 && thread && *thread)
+        starProfRegisterThread(reinterpret_cast<Thread *>(*thread)->handle); // (libnx: Thread is __pthread_t's first member)
+    return result;
 }
 
 } // extern "C"

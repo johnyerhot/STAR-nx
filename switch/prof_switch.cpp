@@ -1,0 +1,199 @@
+// A sampling profiler for the Switch build (switch/README.md), on when profile.txt is in sdmc:/switch/STAR.
+//
+// Every pthread is registered when it is created (star_switch.cpp's thread wrapper). A sampler thread pauses each in
+// turn (svcSetThreadActivity), reads where it is (svcGetThreadContext3: pc, and lr for the caller) and lets it go,
+// about 500 times a second. Samples are counted per function with prof_syms.txt (next to STAR.nro, made from the ELF
+// at build time: "<hex address> <name>" sorted by address), and every 20 s the log gets, for each busy thread, the
+// functions it was found in most, with their callers' functions.
+
+#include <switch.h>
+
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+extern "C" char _start; // libnx's crt0 entry: the image's first byte, the ELF's address 0 (__start__ is absolute: not relocated)
+
+namespace
+{
+    struct Symbol
+    {
+        uint64_t addr;
+        std::string name;
+    };
+
+    struct ThreadStats
+    {
+        Handle handle = INVALID_HANDLE;
+        uint64_t samples = 0;
+        uint32_t failures = 0;
+        std::unordered_map<uint32_t, uint32_t> functions; // symbol index -> samples
+        std::unordered_map<uint64_t, uint32_t> callers;   // (function << 32 | caller function) -> samples
+    };
+
+    Mutex g_lock;
+    std::vector<ThreadStats> g_threads; // under g_lock
+    std::vector<Symbol> g_symbols;
+    bool g_enabled = false;
+    Thread g_sampler;
+
+    constexpr uint32_t kUnknown = 0xFFFFFFFFu;
+
+    uint32_t findSymbol(uint64_t pc)
+    {
+        const uint64_t off = pc - reinterpret_cast<uintptr_t>(&_start);
+        auto it = std::upper_bound(g_symbols.begin(), g_symbols.end(), off,
+                                   [](uint64_t v, const Symbol &s) { return v < s.addr; });
+        if (it == g_symbols.begin())
+            return kUnknown;
+        return static_cast<uint32_t>((it - g_symbols.begin()) - 1);
+    }
+
+    const char *symbolName(uint32_t index)
+    {
+        return index < g_symbols.size() ? g_symbols[index].name.c_str() : "?";
+    }
+
+    void loadSymbols()
+    {
+        FILE *f = std::fopen("sdmc:/switch/STAR/prof_syms.txt", "r");
+        if (!f)
+        {
+            std::printf("[prof] no prof_syms.txt next to STAR.nro: functions are shown as addresses\n");
+            return;
+        }
+        char line[1024];
+        while (std::fgets(line, sizeof(line), f))
+        {
+            char *end = nullptr;
+            const uint64_t addr = std::strtoull(line, &end, 16);
+            if (!end || *end != ' ')
+                continue;
+            std::string name(end + 1);
+            while (!name.empty() && (name.back() == '\n' || name.back() == '\r'))
+                name.pop_back();
+            g_symbols.push_back(Symbol{addr, std::move(name)});
+        }
+        std::fclose(f);
+        std::sort(g_symbols.begin(), g_symbols.end(), [](const Symbol &a, const Symbol &b) { return a.addr < b.addr; });
+        std::printf("[prof] %zu symbols\n", g_symbols.size());
+    }
+
+    void report(double seconds)
+    {
+        mutexLock(&g_lock);
+        std::printf("[prof] ---- %.0f s of samples ----\n", seconds);
+        for (size_t t = 0; t < g_threads.size(); ++t)
+        {
+            ThreadStats &ts = g_threads[t];
+            if (ts.samples < 200)
+                continue;
+            std::vector<std::pair<uint32_t, uint32_t>> top(ts.functions.begin(), ts.functions.end());
+            std::sort(top.begin(), top.end(), [](auto &a, auto &b) { return a.second > b.second; });
+            std::printf("[prof] thread %zu: %" PRIu64 " samples\n", t, ts.samples);
+            for (size_t i = 0; i < top.size() && i < 30; ++i)
+            {
+                const double pct = 100.0 * top[i].second / static_cast<double>(ts.samples);
+                if (pct < 0.4)
+                    break;
+                // the function's two most frequent callers
+                uint32_t best[2] = {kUnknown, kUnknown}, bestCount[2] = {0, 0};
+                for (const auto &[key, count] : ts.callers)
+                    if (static_cast<uint32_t>(key >> 32) == top[i].first)
+                    {
+                        const uint32_t caller = static_cast<uint32_t>(key);
+                        if (count > bestCount[0])
+                        {
+                            best[1] = best[0], bestCount[1] = bestCount[0];
+                            best[0] = caller, bestCount[0] = count;
+                        }
+                        else if (count > bestCount[1])
+                            best[1] = caller, bestCount[1] = count;
+                    }
+                std::printf("[prof]   %5.1f%% %s  <- %s (%u), %s (%u)\n", pct, symbolName(top[i].first),
+                            symbolName(best[0]), bestCount[0], symbolName(best[1]), bestCount[1]);
+            }
+            ts.samples = 0;
+            ts.functions.clear();
+            ts.callers.clear();
+        }
+        mutexUnlock(&g_lock);
+    }
+
+    void samplerMain(void *)
+    {
+        const Handle self = threadGetCurHandle();
+        uint64_t windowStart = armGetSystemTick();
+        while (true)
+        {
+            svcSleepThread(2'000'000); // 2 ms
+            mutexLock(&g_lock);
+            for (ThreadStats &ts : g_threads)
+            {
+                if (ts.handle == INVALID_HANDLE || ts.handle == self || ts.failures > 50)
+                    continue;
+                if (R_FAILED(svcSetThreadActivity(ts.handle, ThreadActivity_Paused)))
+                {
+                    ++ts.failures;
+                    continue;
+                }
+                ThreadContext ctx{};
+                const Result rc = svcGetThreadContext3(&ctx, ts.handle);
+                svcSetThreadActivity(ts.handle, ThreadActivity_Runnable);
+                if (R_FAILED(rc))
+                {
+                    ++ts.failures;
+                    continue;
+                }
+                ts.failures = 0;
+                // a thread waiting in the kernel is not using the CPU: only samples outside an svc are counted
+                const uint32_t fn = findSymbol(ctx.pc.x);
+                const uint32_t caller = findSymbol(ctx.lr);
+                if (fn != kUnknown && std::strncmp(symbolName(fn), "svc", 3) == 0)
+                    continue;
+                ++ts.samples;
+                ++ts.functions[fn];
+                ++ts.callers[(static_cast<uint64_t>(fn) << 32) | caller];
+            }
+            mutexUnlock(&g_lock);
+            const double seconds = armTicksToNs(armGetSystemTick() - windowStart) / 1e9;
+            if (seconds >= 20.0)
+            {
+                report(seconds);
+                windowStart = armGetSystemTick();
+            }
+        }
+    }
+} // namespace
+
+void starProfRegisterThread(Handle handle)
+{
+    if (!g_enabled)
+        return;
+    mutexLock(&g_lock);
+    ThreadStats ts;
+    ts.handle = handle;
+    g_threads.push_back(std::move(ts));
+    mutexUnlock(&g_lock);
+}
+
+void starProfStart()
+{
+    FILE *f = std::fopen("sdmc:/switch/STAR/profile.txt", "r");
+    if (!f)
+        return;
+    std::fclose(f);
+    g_enabled = true;
+    loadSymbols();
+    std::printf("[prof] on: every thread sampled every 2 ms, a report every 20 s (image at %p)\n",
+                static_cast<void *>(&_start));
+    // Core 2 at a high priority, so a sample is taken when it is due.
+    if (R_FAILED(threadCreate(&g_sampler, samplerMain, nullptr, nullptr, 0x10000, 0x20, 2)) ||
+        R_FAILED(threadStart(&g_sampler)))
+        std::printf("[prof] the sampler thread did not start\n");
+}
