@@ -4,6 +4,9 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 
 ## State (2026-12-13)
 
+- Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
+  second over the measured window of the netlog (same as bench.py's figure when it prints one).
+
 - In-game, walking, sys-clk 1785 MHz: **29.5–29.6 of 30 game frames a second** (99% of fields). Graphics: PCSX2's
   Vulkan GS on NVK, the default renderer.
 - Stock clock (1020 MHz), same build: **23.3 game frames a second** (78% of fields). VU1-bound: VU1 busy 17.0k of
@@ -65,6 +68,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | No saturation check before a MADD's sum on ARM64 (select on the product after it) | 72ecff8 | stock 26.4 → 27.3 fps |
 | No frame_double scene walk while smooth motion is off (~8% of the VU thread) | 0dd46cf | stock 27.3 → 27.8 fps |
 | EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | 163bd10 | stock 27.8 → 28.2 fps (28.2, 28.2, 27.9 in three runs) |
+| Self loops skip the loop-top ready reads and the end-of-pass ready stores on the back edge (`VU1_RECOMP_LOOP_READY`, default on; 22 of 31 kept loops) | 6b616b0 | stock 28.41 → 28.69 fps (3 runs each, new save state); VU busy −2.4% |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
@@ -97,9 +101,9 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 1. **Stock clock (1020 MHz) is ~28 fps, VU1-bound** (2026-12-13; the EE waits in `asyncvif::sync`). ~7% more off the
    VU1 path is needed for 30. `seg_1C80` of program 0x61517E43733693C9 (vu1_part_0004.cpp, a per-vertex self loop) is
-   30% of the VU thread; inside it divOp (1/w) ~14%, stq/xgkickSync, stall checks and setReady4. The remaining
-   per-instruction costs are each likely under the +-0.3 fps noise. The larger idea: cheaper cycle/ready tracking in
-   segments (rmax + setReady4 ~10% of the VU thread), a recompiler change with timing risk.
+   30% of the VU thread; inside it divOp (1/w) ~14%, stq/xgkickSync. The remaining per-instruction costs are each
+   likely under the +-0.3 fps noise. Ready tracking on self-loop back edges is done (+0.3 fps, not the ~10% the
+   profile suggested: those loads hit cache).
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
