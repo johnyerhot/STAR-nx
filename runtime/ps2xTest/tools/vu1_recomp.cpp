@@ -10,6 +10,7 @@ PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[1] = {};
 
 #include <cstdlib>
 #include <algorithm>
+#include <array>
 #include <cinttypes>
 #include <cstdio>
 #include <filesystem>
@@ -79,6 +80,10 @@ namespace
     // - gLoopRegs: a segment that loops to itself keeps its registers in locals across passes and writes them back only
     //   when the loop is left (Emitter::segment). VU1_RECOMP_LOOP_REGS=0: write-back on every pass, as before.
     const bool gLoopRegs = [] { const char *v = std::getenv("VU1_RECOMP_LOOP_REGS"); return !(v && *v == '0'); }();
+    // - gLoopReady: in such a loop (gLoopRegs), the back edge skips the ready-cycle reads at the loop top and the
+    //   ready stores at its end when every one of those reads is known to pass on a second pass (Emitter::emitSegment);
+    //   the stores run where control leaves the loop. VU1_RECOMP_LOOP_READY=0: off.
+    const bool gLoopReady = [] { const char *v = std::getenv("VU1_RECOMP_LOOP_READY"); return !(v && *v == '0'); }();
     const bool gAllReady = [] { const char *v = std::getenv("VU1_RECOMP_ALL_READY"); return v && *v == '1'; }();
     constexpr uint64_t kVu0ExactTag = 0x5655304558414354ull; // "VU0EXACT"; same constant in ps2_vu1_core.cpp
     constexpr uint32_t kSegmentJoinLimit = 24u;
@@ -794,6 +799,9 @@ namespace
         bool flagsDead = false; // see Emitter::flagLive
         int backupReg = -1;
         std::string backupVar;
+        // Ready-cycle reads of registers written before the segment: {position, kind (0 vf, 1 vi, 2 acc), register,
+        // component}.
+        std::vector<std::array<uint32_t, 4>> externals;
     };
 
     std::string segLabel(uint32_t pc)
@@ -836,6 +844,7 @@ namespace
         bool disableSelfLoops = [] { const char *v = std::getenv("VU1_RECOMP_NO_SELF_LOOPS"); return v && *v == '1'; }();
         uint32_t selfLoops = 0u;
         uint32_t keptLoops = 0u;
+        uint32_t readyLoops = 0u;
         uint32_t unobservedFmacs = 0u;
 
         bool inBlock(uint32_t pc) const
@@ -919,7 +928,7 @@ namespace
         std::string knownStall(const Pair &p, Known &k)
         {
             const auto &d = p.d;
-            std::vector<std::string> terms;
+            std::vector<std::string> terms, extTerms;
             uint32_t extra = 0u;
             const auto internal = [&](uint32_t writerPos, uint32_t latency)
             {
@@ -929,11 +938,12 @@ namespace
                 terms.push_back("s" + k.id + "_" + num(writerPos) + " + " + num(latency) + "u");
                 extra = std::max(extra, latency - distance);
             };
-            const auto external = [&](const std::string &expr, uint32_t maxLatency)
+            const auto external = [&](const std::string &expr, uint32_t maxLatency, uint32_t kind, uint32_t reg, uint32_t component)
             {
                 if (k.pos + 1u >= maxLatency)
                     return;
-                terms.push_back(expr);
+                extTerms.push_back(expr);
+                k.externals.push_back({k.pos, kind, reg, component});
             };
             std::set<std::pair<uint32_t, uint32_t>> lanes;
             for (const auto *usage : {&d.upperUsage, &d.lowerUsage})
@@ -952,7 +962,7 @@ namespace
                 if (it != k.vf.end())
                     internal(it->second.first, it->second.second);
                 else
-                    external("vu.m_vfReady[" + num(lane.first) + "][" + num(lane.second) + "]", kMaxVfLatency);
+                    external("vu.m_vfReady[" + num(lane.first) + "][" + num(lane.second) + "]", kMaxVfLatency, 0u, lane.first, lane.second);
             }
             const uint32_t viReads = (d.upperUsage.viRead | d.lowerUsage.viRead) & 0xFFFEu;
             for (uint32_t reg = 1; reg < 16u; ++reg)
@@ -963,7 +973,7 @@ namespace
                 if (it != k.vi.end())
                     internal(it->second.first, it->second.second);
                 else
-                    external("vu.m_viReady[" + num(reg) + "]", kMaxViLatency);
+                    external("vu.m_viReady[" + num(reg) + "]", kMaxViLatency, 1u, reg, 0u);
             }
             const uint32_t accReads = d.upperUsage.accRead | d.lowerUsage.accRead;
             for (uint32_t component = 0; component < 4u; ++component)
@@ -974,7 +984,7 @@ namespace
                 if (it != k.acc.end())
                     internal(it->second.first, it->second.second);
                 else
-                    external("vu.m_accReady[" + num(component) + "]", kMaxAccLatency);
+                    external("vu.m_accReady[" + num(component) + "]", kMaxAccLatency, 2u, 0u, component);
             }
             if (!d.iBit && (A::pipeline(d.lowerUsage) == A::kPipeFdiv || d.lowerUsage.waitQ))
             {
@@ -988,12 +998,17 @@ namespace
             }
             k.bound += 1u + extra;
             k.off.push_back(static_cast<uint32_t>(k.bound - 1u));
-            if (terms.empty())
-                return "";
-            std::string out = "        { uint64_t r = cyc;";
-            for (const std::string &term : terms)
-                out += " r = rmax(r, " + term + ");";
-            out += " cyc = r; }\n";
+            // The external reads go on a line of their own, marked for emitSegment (a self loop may skip them).
+            std::string out;
+            for (const auto *list : {&extTerms, &terms})
+            {
+                if (list->empty())
+                    continue;
+                out += list == &extTerms ? "        { /*ext*/ uint64_t r = cyc;" : "        { uint64_t r = cyc;";
+                for (const std::string &term : *list)
+                    out += " r = rmax(r, " + term + ");";
+                out += " cyc = r; }\n";
+            }
             return out;
         }
 
@@ -1411,7 +1426,7 @@ namespace
                 else
                     k.lastCollapsed = *k.collapsed.rbegin();
             }
-            const auto [code, tail] = walkSegment(start, k);
+            auto [code, tail] = walkSegment(start, k);
             const RegView view = gView;
             gView = RegView{};
             std::string out = segLabel(start * 8u) + ":\n";
@@ -1497,6 +1512,47 @@ namespace
                 }
                 return result + text.substr(at);
             };
+            // Ready tracking across passes (gLoopReady): on the back edge each register a loop-top read checks is either
+            // written in the body (its write at position w with latency L is ready by the next pass's position p when
+            // L <= positions - w + p; every position takes at least a cycle) or not written in it (the first pass's
+            // check holds, as the cycle count only grows). Then later passes skip those reads, and the ready stores
+            // move from the end of each pass to the loop's exits.
+            bool loopReady = gLoopReady && keepRegs &&
+                             loopTail.find("Ready") == std::string::npos && loopTail.find("m_viBranchBackup") == std::string::npos;
+            for (const auto &[position, kind, reg, component] : k.externals)
+            {
+                if (!loopReady)
+                    break;
+                const std::pair<uint32_t, uint32_t> *write = nullptr;
+                if (kind == 0u)
+                {
+                    const auto it = k.vf.find({reg, component});
+                    write = it != k.vf.end() ? &it->second : nullptr;
+                }
+                else if (kind == 1u)
+                {
+                    const auto it = k.vi.find(reg);
+                    write = it != k.vi.end() ? &it->second : nullptr;
+                }
+                else
+                {
+                    const auto it = k.acc.find(component);
+                    write = it != k.acc.end() ? &it->second : nullptr;
+                }
+                if (write && write->second > k.pos - write->first + position)
+                    loopReady = false;
+            }
+            const std::string passVar = "lp" + hexPcId(start);
+            for (size_t at; (at = code.find("{ /*ext*/ ")) != std::string::npos;)
+                code.replace(at, 10u, loopReady ? "if (!" + passVar + ") { " : "{ ");
+            const bool passFlag = loopReady && !k.externals.empty();
+            if (loopReady)
+            {
+                if (passFlag)
+                    out += "        bool " + passVar + " = false;\n";
+                writeBack += readyStores(k);
+                ++readyLoops;
+            }
             if (selfAt != std::string::npos)
             {
                 const std::string body = "segb_" + hexPcId(start);
@@ -1515,7 +1571,8 @@ namespace
                     const std::string back = "goto segl_" + hexPcId(start) + ";";
                     loopTail.replace(selfAt, selfJump.size(), back);
                     loopTail = withWriteBack(loopTail, back);
-                    loopTail += "segl_" + hexPcId(start) + ":\n" + withWriteBack(checks, "") + refresh + "        goto " + body + ";\n";
+                    loopTail += "segl_" + hexPcId(start) + ":\n" + withWriteBack(checks, "") + refresh +
+                                (passFlag ? "        " + passVar + " = true;\n" : "") + "        goto " + body + ";\n";
                     ++keptLoops;
                 }
                 else
@@ -1526,7 +1583,8 @@ namespace
             out += code;
             if (!keepRegs)
                 out += writeBack;
-            out += readyStores(k);
+            if (!loopReady)
+                out += readyStores(k);
             out += loopTail;
             out += "    }\n";
             return out;
@@ -1943,11 +2001,13 @@ namespace
                 body += emitter.emitPair(index);
             emitter.selfLoops = 0u;
             emitter.keptLoops = 0u;
+            emitter.readyLoops = 0u;
             for (const uint32_t segment : emitter.segs)
                 body += emitter.emitSegment(segment);
             stats["known segments"] += static_cast<uint32_t>(emitter.segs.size());
             stats["self-looping segments"] += emitter.selfLoops;
             stats["self loops keeping registers"] += emitter.keptLoops;
+            stats["self loops skipping ready reads"] += emitter.readyLoops;
             stats["segment FMACs no reader sees"] += emitter.unobservedFmacs;
             emitter.unobservedFmacs = 0u;
             std::ostringstream out;
