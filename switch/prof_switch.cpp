@@ -68,6 +68,21 @@ namespace
     }
 
     // Locks, waits and the C library: a blocked sample is put down to the first frame above these.
+    bool isLibraryHelper(uint32_t index)
+    {
+        if (index == kUnknown)
+            return false;
+        const char *n = symbolName(index);
+        static const char *const kPrefixes[] = {"_malloc_r", "_free_r", "_memalign_r", "_realloc_r", "_calloc_r", "malloc",
+                                                "free", "memalign", "memmove", "memcpy", "memset", "operator new",
+                                                "operator delete", "aligned_alloc", "__malloc", "posix_memalign",
+                                                "_aligned_malloc", "_aligned_free", "_mm_malloc", "Common::Aligned"};
+        for (const char *p : kPrefixes)
+            if (std::strncmp(n, p, std::strlen(p)) == 0)
+                return true;
+        return false;
+    }
+
     bool isLowLevel(uint32_t index)
     {
         if (index == kUnknown)
@@ -228,7 +243,22 @@ namespace
                 if (ts.recordPcs)
                     ++ts.pcs[ctx.pc.x - reinterpret_cast<uintptr_t>(&_start)];
                 ++ts.functions[fn];
-                ++ts.callers[(static_cast<uint64_t>(fn) << 32) | caller];
+                // In the C library's allocator and copies (no frame of their own that names a caller worth knowing:
+                // "_malloc_r <- _malloc_r"), the caller is the first frame up the frame-pointer chain outside them.
+                uint32_t named = caller;
+                if (isLibraryHelper(fn))
+                {
+                    uint64_t fp = ctx.fp;
+                    for (int depth = 0; depth < 8 && (named == fn || isLibraryHelper(named) || isLowLevel(named)); ++depth)
+                    {
+                        if (fp == 0 || (fp & 0xF) || fp < ctx.sp || fp - ctx.sp > (16u << 20))
+                            break;
+                        const uint64_t *frame = reinterpret_cast<const uint64_t *>(fp);
+                        named = findSymbol(frame[1]);
+                        fp = frame[0];
+                    }
+                }
+                ++ts.callers[(static_cast<uint64_t>(fn) << 32) | named];
             }
             mutexUnlock(&g_lock);
             const double seconds = armTicksToNs(armGetSystemTick() - windowStart) / 1e9;

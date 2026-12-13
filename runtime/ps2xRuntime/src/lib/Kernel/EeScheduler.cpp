@@ -2693,7 +2693,17 @@ void EeScheduler::processPendingEvents()
     dispatchGsInterrupt();
     if (m_checkpointPending.load(std::memory_order_acquire))
     {
-        std::deque<EeEvent> pending;
+        // (a deque reused across checkpoints: a fresh std::deque allocates its map and a block when constructed, and
+        // the swap handed that to m_events while the old one was freed, a malloc and free at every checkpoint on the
+        // Switch's game thread; a nested checkpoint from inside processEvent takes a local one)
+        static thread_local std::deque<EeEvent> reused;
+        static thread_local bool reusedBusy = false;
+        const bool nested = reusedBusy;
+        std::optional<std::deque<EeEvent>> local;
+        if (nested)
+            local.emplace();
+        std::deque<EeEvent> &pending = nested ? *local : reused;
+        reusedBusy = true;
         {
             std::lock_guard lock(m_eventMutex);
             pending.swap(m_events);
@@ -2702,6 +2712,8 @@ void EeScheduler::processPendingEvents()
         {
             processEvent(event);
         }
+        pending.clear();
+        reusedBusy = nested;
 
         std::lock_guard lock(m_eventMutex);
         const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
