@@ -156,6 +156,7 @@ int main(int argc, char **argv)
     PadState pad;
     padInitializeDefault(&pad);
     socketInitializeDefault();
+    appletSetAutoSleepDisabled(true); // (runs unattended: no idle sleep while it waits; the power button still works)
 
     // (sent as a build itself, to update an older loader, it runs from STAR's path: STAR returns to the installed one)
     const char *self = argc > 0 && argv[0] && std::strcmp(argv[0], kStar) != 0 ? argv[0] : "sdmc:/switch/star-loader.nro";

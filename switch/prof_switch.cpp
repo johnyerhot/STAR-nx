@@ -351,6 +351,17 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
         std::printf("[crash] x%-2d %016" PRIx64 " %016" PRIx64 " %016" PRIx64 " %016" PRIx64 "\n", r, ctx->cpu_gprs[r].x,
                     r + 1 < 29 ? ctx->cpu_gprs[r + 1].x : 0, r + 2 < 29 ? ctx->cpu_gprs[r + 2].x : 0,
                     r + 3 < 29 ? ctx->cpu_gprs[r + 3].x : 0);
+    {
+        // what the fault address is: heap (newlib's, between fake_heap_start and _end), and the kernel's view of the
+        // page (state, attribute, permission: e.g. a heap block still lent out as a thread stack or transfer memory)
+        extern char *fake_heap_start, *fake_heap_end;
+        MemoryInfo info{};
+        u32 page = 0;
+        const Result rc = svcQueryMemory(&info, &page, ctx->far.x);
+        std::printf("[crash] heap %p-%p; fault page: rc %#x, %#" PRIx64 "+%#" PRIx64 " type %#x attr %#x perm %#x\n",
+                    static_cast<void *>(fake_heap_start), static_cast<void *>(fake_heap_end), rc, info.addr, info.size,
+                    info.type, info.attr, info.perm);
+    }
     // the end of STAR's code: the last symbol, or 64 MB
     const uintptr_t end = base + (g_symbols.empty() ? (64u << 20) : g_symbols.back().addr + 0x1000);
     const uint64_t *stack = reinterpret_cast<const uint64_t *>(ctx->sp.x & ~uint64_t(7));

@@ -194,6 +194,7 @@ extern "C" {
 void userAppInit(void)
 {
     socketInitializeDefault();
+    appletSetAutoSleepDisabled(true); // (no idle sleep in play or in a remote bench: sleep ends the run)
     std::error_code error;
     fs::create_directories(kFolder, error);
     chdir(kFolder);
