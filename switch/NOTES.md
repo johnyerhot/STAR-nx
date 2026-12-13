@@ -61,12 +61,15 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | VU1 self loops keep registers across passes (`VU1_RECOMP_LOOP_REGS`, default on) | d12050c | VU1 −5.5% → 29.5 fps |
 | EE checkpoints reuse their event deque | c111e5d | small |
 | Sticky status only for images that read bits 6-11 (FSAND 0x001 does not) | 228f7b7 | stock 23.3 → 25.7 fps |
+| MADD saturation check with `signAnyIn` instead of movemask | see git log | stock 25.7 → 26.4 fps |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Tried, no gain
 
+- Core placement `STAR_CORES=GameThread=0,GIFThread=0,VUThread=1,GSThread=2,IOPThread=2` (stock): 26.4 → 23.9 fps,
+  GIF busy doubled. The default placement stays.
 - `-O3` on VU1 code; a shorter IOP idle spin; `PS2X_MTVU_VBLANK_WAIT=0`.
 - GS options: preloading 1 (same), preloading 0 (+20% GS), blending 0 (same). Defaults kept.
 - The GIF→GS double copy: ~2% of a core in all. Removing it needs a different queue design. Not worth it now.
@@ -82,7 +85,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Next steps
 
-1. **Stock clock is VU1-bound (23.3 fps):** the critical path is EE → VU1 (EE waits in `asyncvif::sync`). Optimize
+1. **Stock clock is VU1-bound (26.4 fps now; seg_1C80 of one program was 28% of VU1, see the Dec 13 profile):** the critical path is EE → VU1 (EE waits in `asyncvif::sync`). Optimize
    the three hot VU1 programs first; ~25–30% off the VU1 path is needed for 30 fps at 1020 MHz.
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
