@@ -26,6 +26,10 @@ class Error;
 #define VK_USE_PLATFORM_METAL_EXT
 #endif
 
+#if defined(__SWITCH__) // pcsx2gs (Switch): Mesa's NVK, linked in, presents to libnx's NWindow
+#define VK_USE_PLATFORM_VI_NN
+#endif
+
 #include "vulkan/vulkan.h"
 
 #if defined(X11_API)

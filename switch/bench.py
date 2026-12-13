@@ -32,6 +32,25 @@ def send(ip, nro, star_args):
         sys.exit('the loader did not accept the build: %r' % reply)
 
 
+def put(ip, local, remote):
+    """One file to sdmc:/switch/<remote> through the loader (STARFILE); the loader goes on waiting."""
+    data = open(local, 'rb').read()
+    with socket.create_connection((ip, PORT), timeout=30) as s:
+        s.sendall(('STARFILE %d %s\n' % (len(data), remote)).encode())
+        s.sendall(data)
+        s.settimeout(60)
+        reply = s.recv(16)
+    if not reply.startswith(b'OK'):
+        sys.exit('the loader did not take %s: %r' % (remote, reply))
+
+
+def put_tree(ip, local_dir, remote_dir):
+    for root, _, files in os.walk(local_dir):
+        for f in sorted(files):
+            path = os.path.join(root, f)
+            put(ip, path, remote_dir + '/' + os.path.relpath(path, local_dir).replace(os.sep, '/'))
+
+
 def newest_log(folder, after):
     logs = [os.path.join(folder, f) for f in os.listdir(folder) if f.startswith('session-') and f.endswith('.log')]
     logs = [f for f in logs if os.path.getmtime(f) >= after]
@@ -86,7 +105,16 @@ def main():
     p.add_argument('--walk', action='store_true')
     p.add_argument('--env', action='append', default=[], help='NAME=VALUE for the run (several allowed)')
     p.add_argument('--logs', default=os.path.expanduser('netlogs'))
+    p.add_argument('--put', action='append', default=[], metavar='LOCAL:REMOTE',
+                   help='copy a file or folder to sdmc:/switch/REMOTE first (several allowed)')
+    p.add_argument('--put-only', action='store_true', help='only copy the --put files, start nothing')
     a = p.parse_args()
+    for item in a.put:
+        local, remote = item.rsplit(':', 1)
+        (put_tree if os.path.isdir(local) else put)(a.ip, local, remote)
+        print('put', local, '->', 'sdmc:/switch/' + remote, flush=True)
+    if a.put_only:
+        return
     star_args = ['--bench', str(a.bench), '--load-at', str(a.load_at)] + (['--walk'] if a.walk else [])
     for e in a.env:
         star_args += ['--env', e]

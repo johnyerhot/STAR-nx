@@ -132,6 +132,24 @@ namespace dyn_shaderc
 
 } // namespace dyn_shaderc
 
+#ifdef __SWITCH__
+// pcsx2gs (Switch): shaderc is linked into the program (no dynamic libraries on Horizon).
+bool dyn_shaderc::Open()
+{
+	if (s_compiler)
+		return true;
+#define LINK_FUNC(F) F = &::F;
+	SHADERC_FUNCTIONS(LINK_FUNC)
+#undef LINK_FUNC
+	s_compiler = shaderc_compiler_initialize();
+	if (!s_compiler)
+	{
+		ERROR_LOG("shaderc_compiler_initialize() failed");
+		return false;
+	}
+	return true;
+}
+#else
 bool dyn_shaderc::Open()
 {
 	if (s_library.IsOpen())
@@ -173,6 +191,8 @@ bool dyn_shaderc::Open()
 	std::atexit(&dyn_shaderc::Close);
 	return true;
 }
+
+#endif // __SWITCH__
 
 void dyn_shaderc::Close()
 {

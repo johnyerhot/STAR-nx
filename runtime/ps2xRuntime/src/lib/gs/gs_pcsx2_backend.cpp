@@ -26,6 +26,27 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#elif defined(__SWITCH__) && defined(PS2X_PCSX2GS_STATIC) && __has_include("pcsx2gs_api.h")
+// Nintendo Switch: PCSX2's GS is linked in (thirdparty/pcsx2-gs, Vulkan on Mesa's NVK). The Linux code below runs with
+// stand-ins: the "X11 child window" is libnx's NWindow (the whole screen), GLFW's few functions come from raylib_nx,
+// and the library's functions are looked up in the table below instead of with dlsym.
+#include "pcsx2gs_api.h"
+#define PS2X_HAS_PCSX2_GS 1
+#define PS2X_PCSX2GS_SWITCH 1
+#include <switch.h>
+#define __cdecl
+extern "C"
+{
+    const Pcsx2GsApi *pcsx2gs_get_api(uint32_t version);
+    void pcsx2gs_set_display(void *display);
+    void pcsx2gs_set_aspect(uint32_t aspect);
+    void pcsx2gs_set_option(const char *key, const char *value);
+    int64_t pcsx2gs_present_poll(void);
+    void pcsx2gs_set_overlay(const float *lines, const uint32_t *colors, uint32_t count);
+    void pcsx2gs_set_overlay_text(const float *xy, const uint32_t *colors, const char *texts, uint32_t count);
+    void pcsx2gs_set_screen(const Pcsx2GsScreenItem *items, uint32_t count, const char *strings, uint32_t bytes);
+    int pcsx2gs_set_api(const char *api, void *hwnd, uint32_t width, uint32_t height);
+}
 #elif defined(__linux__) && __has_include("pcsx2gs_api.h")
 #include "pcsx2gs_api.h"
 #define PS2X_HAS_PCSX2_GS 1
@@ -244,6 +265,30 @@ namespace
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
     }
+#elif defined(PS2X_PCSX2GS_SWITCH)
+    // Switch: the X11 calls the code below makes, on the one screen there is. The child window is libnx's NWindow (its
+    // pointer as the window id, what PCSX2's WindowInfo::Type::Horizon takes); showing, hiding, sizing do nothing.
+    struct X11
+    {
+        using Display = struct _XDisplay;
+        using XID = unsigned long;
+        static XID XCreateSimpleWindow(Display *, XID, int, int, unsigned, unsigned, unsigned, unsigned long, unsigned long)
+        {
+            return static_cast<XID>(reinterpret_cast<uintptr_t>(nwindowGetDefault()));
+        }
+        static int XSetWindowBackgroundPixmap(Display *, XID, XID) { return 0; }
+        static int XMapWindow(Display *, XID) { return 0; }
+        static int XUnmapWindow(Display *, XID) { return 0; }
+        static int XResizeWindow(Display *, XID, unsigned, unsigned) { return 0; }
+        static int XLowerWindow(Display *, XID) { return 0; }
+        static int XDestroyWindow(Display *, XID) { return 0; }
+        static int XSync(Display *, int) { return 0; }
+        void (*XShapeCombineRectangles)(Display *, XID, int, int, int, void *, int, int, int) = nullptr;
+        Display *window = reinterpret_cast<Display *>(this);
+        Display *present = reinterpret_cast<Display *>(this);
+        XID id(NativeWindow w) const { return static_cast<XID>(reinterpret_cast<uintptr_t>(w)); }
+        bool Open() { return true; }
+    } g_x11;
 #else
     // Xlib, opened at run time (GLFW opens it the same way, so GHR has no link to libX11): the calls the child window
     // needs, with Xlib's own types reduced to what they are (a Display pointer, XIDs as unsigned long).
@@ -468,6 +513,9 @@ namespace
 
     bool hasX11Display()
     {
+#if defined(PS2X_PCSX2GS_SWITCH)
+        return true; // (the Switch's screen: see struct X11)
+#endif
         const char *display = std::getenv("DISPLAY");
         return display && *display;
     }
@@ -509,6 +557,29 @@ bool GSPcsx2Backend::Requested()
                                  "using the built-in GS\n", std::getenv("DISPLAY") ? std::getenv("DISPLAY") : "");
             return false;
         }
+#if defined(PS2X_PCSX2GS_SWITCH)
+        // linked in: the "library" is this table
+        void *const module = reinterpret_cast<void *>(1);
+        const auto GetProcAddress = [](void *, const char *name) -> void *
+        {
+            static const struct { const char *name; void *fn; } kFunctions[] = {
+                {"pcsx2gs_get_api", reinterpret_cast<void *>(&pcsx2gs_get_api)},
+                {"pcsx2gs_set_display", reinterpret_cast<void *>(&pcsx2gs_set_display)},
+                {"pcsx2gs_set_aspect", reinterpret_cast<void *>(&pcsx2gs_set_aspect)},
+                {"pcsx2gs_set_option", reinterpret_cast<void *>(&pcsx2gs_set_option)},
+                {"pcsx2gs_present_poll", reinterpret_cast<void *>(&pcsx2gs_present_poll)},
+                {"pcsx2gs_set_overlay", reinterpret_cast<void *>(&pcsx2gs_set_overlay)},
+                {"pcsx2gs_set_overlay_text", reinterpret_cast<void *>(&pcsx2gs_set_overlay_text)},
+                {"pcsx2gs_set_screen", reinterpret_cast<void *>(&pcsx2gs_set_screen)},
+                {"pcsx2gs_set_api", reinterpret_cast<void *>(&pcsx2gs_set_api)},
+            };
+            for (const auto &f : kFunctions)
+                if (std::strcmp(f.name, name) == 0)
+                    return f.fn;
+            return nullptr;
+        };
+        g_setDisplay = reinterpret_cast<void(__cdecl *)(void *)>(GetProcAddress(module, "pcsx2gs_set_display"));
+#else
         const std::filesystem::path library = exeDirectory() / "libpcsx2gs.so";
         void *module = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!module)
@@ -520,6 +591,7 @@ bool GSPcsx2Backend::Requested()
         // dlsym answers what GetProcAddress does on Windows; the code below is the same on both.
         const auto GetProcAddress = [](void *handle, const char *name) { return dlsym(handle, name); };
         g_setDisplay = reinterpret_cast<void(__cdecl *)(void *)>(GetProcAddress(module, "pcsx2gs_set_display"));
+#endif // PS2X_PCSX2GS_SWITCH
 #endif
 #if defined(_WIN32)
         const std::filesystem::path dll = exeDirectory() / "pcsx2gs.dll";
@@ -555,7 +627,11 @@ bool GSPcsx2Backend::Requested()
             std::fprintf(stderr, "[gs] libpcsx2gs.so has no pcsx2gs_set_display; using the built-in GS\n");
             return false;
         }
+#if defined(PS2X_PCSX2GS_SWITCH)
+        std::fprintf(stderr, "[gs] renderer: PCSX2 GS (linked in, Vulkan on NVK)\n");
+#else
         std::fprintf(stderr, "[gs] renderer: PCSX2 GS (libpcsx2gs.so, Vulkan on X11)\n");
+#endif
         return true;
 #endif
         std::fprintf(stderr, "[gs] renderer: PCSX2 GS (pcsx2gs.dll)\n");

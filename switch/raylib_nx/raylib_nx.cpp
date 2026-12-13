@@ -237,6 +237,19 @@ void SetWindowMinSize(int, int) {}
 void SetWindowSize(int, int) {}
 void SetWindowFocused(void) {}
 void *GetWindowHandle(void) { return nwindowGetDefault(); }
+
+// The GLFW calls of the runtime's PCSX2 GS backend (gs_pcsx2_backend.cpp), which on the Switch runs its Linux code with
+// stand-ins: the window is "X11" (the backend's X11 calls are no-ops there and its child window is the NWindow).
+void glfwInitHint(int, int) {}
+int glfwGetPlatform(void) { return 0x00060004; } // GLFW_PLATFORM_X11
+void glfwGetFramebufferSize(void *, int *width, int *height)
+{
+    if (width)
+        *width = kScreenWidth;
+    if (height)
+        *height = kScreenHeight;
+}
+unsigned long glfwGetX11Window(void *) { return 1ul; }
 int GetScreenWidth(void) { return kScreenWidth; }
 int GetScreenHeight(void) { return kScreenHeight; }
 int GetRenderWidth(void) { return kScreenWidth; }

@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
 
 extern "C" {
 
@@ -38,11 +39,43 @@ void Vulkan::ResetVulkanLibraryFunctionPointers()
 
 static DynamicLibrary s_vulkan_library;
 
+#ifndef __SWITCH__
 bool Vulkan::IsVulkanLibraryLoaded()
 {
 	return s_vulkan_library.IsOpen();
 }
+#endif
 
+#ifdef __SWITCH__
+// pcsx2gs (Switch): the driver (Mesa's NVK) is linked into the program, its symbols renamed nvk_vk* at build time
+// (thirdparty/pcsx2-gs/CMakeLists.txt) so that they do not meet these pointers of the same names.
+extern "C" {
+#define VULKAN_MODULE_ENTRY_POINT(name, required) extern std::remove_pointer_t<PFN_##name> nvk_##name;
+#include "VKEntryPoints.inl"
+#undef VULKAN_MODULE_ENTRY_POINT
+}
+static bool s_vulkan_linked = false;
+
+bool Vulkan::IsVulkanLibraryLoaded()
+{
+	return s_vulkan_linked;
+}
+
+bool Vulkan::LoadVulkanLibrary(Error* error)
+{
+#define VULKAN_MODULE_ENTRY_POINT(name, required) name = &nvk_##name;
+#include "VKEntryPoints.inl"
+#undef VULKAN_MODULE_ENTRY_POINT
+	s_vulkan_linked = true;
+	return true;
+}
+
+void Vulkan::UnloadVulkanLibrary()
+{
+	ResetVulkanLibraryFunctionPointers();
+	s_vulkan_linked = false;
+}
+#else
 bool Vulkan::LoadVulkanLibrary(Error* error)
 {
 	pxAssertRel(!s_vulkan_library.IsOpen(), "Vulkan module is not loaded.");
@@ -92,6 +125,7 @@ void Vulkan::UnloadVulkanLibrary()
 	ResetVulkanLibraryFunctionPointers();
 	s_vulkan_library.Close();
 }
+#endif // __SWITCH__
 
 bool Vulkan::LoadVulkanInstanceFunctions(VkInstance instance)
 {

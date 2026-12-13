@@ -1024,6 +1024,23 @@ void GSFreeWrappedMemory(void* ptr, size_t size, size_t repeat)
 	s_fh = NULL;
 }
 
+#elif defined(__SWITCH__)
+
+// pcsx2gs (Switch): no shared memory to map the same pages <repeat> times in a row. One plain block of size x repeat:
+// only reads past the end of the local memory (which should wrap round to its start) see other bytes.
+void* GSAllocateWrappedMemory(size_t size, size_t repeat)
+{
+	void* ptr = std::aligned_alloc(0x1000, size * repeat);
+	if (ptr)
+		std::memset(ptr, 0, size * repeat);
+	return ptr;
+}
+
+void GSFreeWrappedMemory(void* ptr, size_t size, size_t repeat)
+{
+	std::free(ptr);
+}
+
 #else
 
 #include <sys/mman.h>

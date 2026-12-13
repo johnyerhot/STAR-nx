@@ -32,6 +32,20 @@ target_include_directories(pcsx2_flags INTERFACE
     "${P}/3rdparty/fast_float/include" "${P}/3rdparty/vulkan/include" "${P}/3rdparty/winwil/include"
     "${P}/3rdparty/cpuinfo/include" "${P}/3rdparty/include"
     "${DIRECTX_HEADERS_DIR}/include")
+elseif(NINTENDO_SWITCH)
+    # Nintendo Switch homebrew (libnx, devkitA64; switch/README.md): everything static and linked into STAR.nro, Vulkan
+    # through Mesa's NVK (STAR_NVK_SDK: lib/libvulkan.a and its headers, as the Demon's Souls port builds it) onto
+    # libnx's NWindow (VK_NN_vi_surface, WindowInfo::Type::Horizon). ARM64: PCSX2's NEON GSVector headers and its C++
+    # rasterizer (no x86 JIT). compat/switch has the Horizon versions of common/Linux and a cpuinfo stand-in.
+    target_compile_definitions(pcsx2_flags INTERFACE
+        ENABLE_VULKAN PCSX2GS_LIBRARY PCSX2GS_STATIC IMGUI_USER_CONFIG="pcsx2gs_imconfig.h"
+        IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
+    target_compile_options(pcsx2_flags INTERFACE -fno-strict-aliasing -w)
+    target_include_directories(pcsx2_flags INTERFACE
+        "${P}" "${P}/pcsx2" "${CMAKE_CURRENT_SOURCE_DIR}/compat" "${CMAKE_CURRENT_SOURCE_DIR}/compat/switch/include"
+        "${P}/3rdparty/fmt/include" "${P}/3rdparty/imgui/include"
+        "${P}/3rdparty/fast_float/include" "${P}/3rdparty/vulkan/include"
+        "${P}/3rdparty/cpuinfo/include" "${P}/3rdparty/include")
 else()
     # Linux (GCC or Clang): Vulkan only, presenting into an X11 window (VK_KHR_xlib_surface). X11_API only turns on
     # the Vulkan device's Xlib surface code (it uses the Xlib headers' types and calls no Xlib function), so nothing
@@ -73,7 +87,12 @@ set(CPUINFO_BUILD_MOCK_TESTS OFF CACHE BOOL "" FORCE)
 set(CPUINFO_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 set(CPUINFO_BUILD_PKG_CONFIG OFF CACHE BOOL "" FORCE)
 set(CPUINFO_LIBRARY_TYPE static CACHE STRING "" FORCE)
+if(NINTENDO_SWITCH)
+    add_library(cpuinfo STATIC compat/switch/cpuinfo_switch.c)
+    target_include_directories(cpuinfo PUBLIC "${P}/3rdparty/cpuinfo/include")
+else()
 add_subdirectory("${P}/3rdparty/cpuinfo" "${CMAKE_CURRENT_BINARY_DIR}/cpuinfo" EXCLUDE_FROM_ALL)
+endif()
 
 # --- common/ (PCSX2's utility library), minus what the GS does not need (emitter, HTTP, crash handler, images) ---
 set(COMMON_SOURCES
@@ -82,11 +101,16 @@ set(COMMON_SOURCES
     SettingsWrapper.cpp SmallString.cpp StringUtil.cpp TextureDecompress.cpp Timer.cpp WindowInfo.cpp)
 if(WIN32)
     list(APPEND COMMON_SOURCES Windows/WinThreads.cpp Windows/WinHostSys.cpp Windows/WinMisc.cpp)
+elseif(NINTENDO_SWITCH)
+    # (compat/switch below)
 else()
     # PCSX2's Linux files (its common/CMakeLists.txt), from the same commit (thirdparty/README.md).
     list(APPEND COMMON_SOURCES Linux/LnxThreads.cpp Linux/LnxHostSys.cpp Linux/LnxMisc.cpp)
 endif()
 list(TRANSFORM COMMON_SOURCES PREPEND "${P}/common/")
+if(NINTENDO_SWITCH)
+    list(APPEND COMMON_SOURCES compat/switch/HznThreads.cpp compat/switch/HznMisc.cpp compat/switch/hzn_sys.c)
+endif()
 add_library(pcsx2_common STATIC ${COMMON_SOURCES})
 target_link_libraries(pcsx2_common PRIVATE pcsx2_flags cpuinfo)
 
@@ -112,6 +136,10 @@ if(WIN32)
         GS/Renderers/DX11/D3D.cpp GS/Renderers/DX11/D3D11ShaderCache.cpp GS/Renderers/DX11/GSDevice11.cpp
         GS/Renderers/DX11/GSTexture11.cpp)
 endif()
+if(NINTENDO_SWITCH)
+    # x86 code generators (xbyak) of the software rasterizer's JIT: GSDrawScanline.cpp's C++ path instead
+    list(REMOVE_ITEM GS_SOURCES GS/Renderers/SW/GSDrawScanlineCodeGenerator.all.cpp GS/Renderers/SW/GSSetupPrimCodeGenerator.all.cpp)
+endif()
 list(TRANSFORM GS_SOURCES PREPEND "${P}/pcsx2/")
 # Texture replacement loaders: PCSX2's file with PNG through WIC (Windows) or stb_image (Linux) instead of libpng
 # (tools/make_loaders.py); .zip texture packs are left out (compat/zip.h).
@@ -128,6 +156,39 @@ target_include_directories(pcsx2_gs PRIVATE "${KAMITE_SHADERC_INCLUDE_DIR}")
 if(WIN32)
 target_link_libraries(pcsx2_gs PUBLIC pcsx2_common pcsx2_fmt pcsx2_imgui cpuinfo
     d3d11 d3d12 dxgi d3dcompiler dxguid winmm windowscodecs ole32)
+elseif(NINTENDO_SWITCH)
+    # shaderc linked in (VKShaderCache.cpp, __SWITCH__), and Mesa's NVK: a copy of libvulkan.a whose vk* functions are
+    # renamed nvk_vk*, because PCSX2 keeps its Vulkan function pointers in globals of the very same names
+    # (VKEntryPoints.h; VKLoader.cpp takes the six it needs first from the nvk_ names). The driver is listed twice with
+    # its libraries, as the Demon's Souls port links it (its members reference each other).
+    set(STAR_NVK_SDK "/nvk" CACHE PATH "Mesa NVK for Horizon: lib/libvulkan.a (the build container mounts the Demon's Souls port's nvk-sdk at /nvk)")
+    if(NOT EXISTS "${STAR_NVK_SDK}/lib/libvulkan.a")
+        message(FATAL_ERROR "STAR_NVK_SDK=${STAR_NVK_SDK} has no lib/libvulkan.a")
+    endif()
+    set(NVK_RENAMED "${CMAKE_CURRENT_BINARY_DIR}/libvulkan_nvk.a")
+    add_custom_command(OUTPUT "${NVK_RENAMED}"
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/compat/switch/rename_nvk.sh" "${CMAKE_NM}" "${DEVKITPRO}/devkitA64/bin/aarch64-none-elf-objcopy"
+            "${STAR_NVK_SDK}/lib/libvulkan.a" "${NVK_RENAMED}"
+        DEPENDS "${STAR_NVK_SDK}/lib/libvulkan.a" "${CMAKE_CURRENT_SOURCE_DIR}/compat/switch/rename_nvk.sh"
+        COMMENT "NVK with its vk* functions renamed nvk_vk*" VERBATIM)
+    add_custom_target(nvk_renamed DEPENDS "${NVK_RENAMED}")
+    add_library(nvk STATIC IMPORTED GLOBAL)
+    set_target_properties(nvk PROPERTIES IMPORTED_LOCATION "${NVK_RENAMED}")
+    add_dependencies(nvk nvk_renamed)
+    # (the portlibs by path: libchdr's own zstd target, decompression only, would otherwise be taken for "zstd"; and
+    # libnx after the driver, which calls its nv* GPU functions)
+    set(_pl "${DEVKITPRO}/portlibs/switch/lib")
+    target_link_libraries(pcsx2_gs PUBLIC pcsx2_common pcsx2_fmt pcsx2_imgui cpuinfo shaderc
+        "${NVK_RENAMED}" "${_pl}/libexpat.a" "${_pl}/libzstd.a" "${_pl}/libz.a"
+        "${NVK_RENAMED}" "${_pl}/libexpat.a" "${_pl}/libzstd.a" "${_pl}/libz.a" nx)
+    add_dependencies(pcsx2_gs nvk_renamed)
+    set(KAMITE_STB_DIR "${CMAKE_CURRENT_BINARY_DIR}/stb" CACHE PATH "Folder with stb_image.h v2.30 (downloaded if missing)")
+    if(NOT EXISTS "${KAMITE_STB_DIR}/stb_image.h")
+        file(DOWNLOAD "https://raw.githubusercontent.com/nothings/stb/f58f558c120e9b32c217290b80bad1a0729fbb2c/stb_image.h"
+            "${KAMITE_STB_DIR}/stb_image.h"
+            EXPECTED_HASH SHA256=594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3)
+    endif()
+    target_include_directories(pcsx2_gs PRIVATE "${KAMITE_STB_DIR}")
 else()
     target_link_libraries(pcsx2_gs PUBLIC pcsx2_common pcsx2_fmt pcsx2_imgui cpuinfo)
     # stb_image (github.com/nothings/stb v2.30, public domain / MIT): the PNG decoder of compat/PngStb.inl, where
@@ -154,6 +215,15 @@ if(WIN32)
 target_link_libraries(pcsx2_gs PUBLIC onecore pathcch dxcompiler delayimp)
 # dxcompiler.dll (DX12's shader compiler): D3D.cpp still references it, but with no DX12 device it never loads.
 target_link_options(pcsx2_gs INTERFACE /DELAYLOAD:dxcompiler.dll)
+endif()
+
+if(NINTENDO_SWITCH)
+    # One static library with the C interface (compat/Bridge.cpp) for STAR.nro; resources/ go to the SD card.
+    add_library(pcsx2gs STATIC compat/Bridge.cpp)
+    # (private: PCSX2's flags and include paths stay out of the runtime; a static library's private dependencies
+    # are still linked after it)
+    target_link_libraries(pcsx2gs PUBLIC pcsx2gs_api PRIVATE pcsx2_flags pcsx2_gs pcsx2_gs_host)
+    return()
 endif()
 
 add_executable(pcsx2_gs_test test/GSTest.cpp)

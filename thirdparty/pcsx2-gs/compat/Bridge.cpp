@@ -28,7 +28,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#if !defined(__aarch64__)
 #include <xmmintrin.h>
+#endif
 
 // The C interface's functions: the DLL's exports on Windows; on Linux the only symbols libpcsx2gs.so exports (the rest
 // is compiled with hidden visibility).
@@ -71,9 +73,16 @@ namespace
     // top bit as 0 (every green >= 128 picked the palette's dark end: the splotches, Nov 1). Every entry sets it.
     struct HostFpuMode
     {
+#if defined(__aarch64__)
+        // (ARM64, the Switch: FPCR to its default - round to nearest, no flush to zero)
+        unsigned long saved;
+        HostFpuMode() : saved(__builtin_aarch64_get_fpcr64()) { __builtin_aarch64_set_fpcr64(0); }
+        ~HostFpuMode() { __builtin_aarch64_set_fpcr64(saved); }
+#else
         unsigned saved;
         HostFpuMode() : saved(_mm_getcsr()) { _mm_setcsr(0x1F80u); }
         ~HostFpuMode() { _mm_setcsr(saved); }
+#endif
         HostFpuMode(const HostFpuMode &) = delete;
         HostFpuMode &operator=(const HostFpuMode &) = delete;
     };
@@ -483,8 +492,11 @@ namespace
         if (g_open || !params || !params->hwnd)
             return 0;
         g_window = {};
-#ifdef _WIN32
+#if defined(_WIN32)
         g_window.type = WindowInfo::Type::Win32;
+#elif defined(__SWITCH__)
+        // Switch: hwnd is libnx's NWindow (nwindowGetDefault), the whole screen
+        g_window.type = WindowInfo::Type::Horizon;
 #else
         // hwnd is an X11 window id, of the connection pcsx2gs_set_display gave (VK_KHR_xlib_surface needs both).
         if (!g_x11Display)

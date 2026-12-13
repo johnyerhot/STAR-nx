@@ -255,6 +255,10 @@ bool GSDeviceVK::SelectInstanceExtensions(ExtensionList* extension_list, const W
 	if (wi.type == WindowInfo::Type::Wayland && !SupportsExtension(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, true))
 		return false;
 #endif
+#if defined(VK_USE_PLATFORM_VI_NN) // pcsx2gs (Switch)
+	if (wi.type == WindowInfo::Type::Horizon && !SupportsExtension(VK_NN_VI_SURFACE_EXTENSION_NAME, true))
+		return false;
+#endif
 #if defined(VK_USE_PLATFORM_METAL_EXT)
 	if (wi.type == WindowInfo::Type::MacOS && !SupportsExtension(VK_EXT_METAL_SURFACE_EXTENSION_NAME, true))
 		return false;

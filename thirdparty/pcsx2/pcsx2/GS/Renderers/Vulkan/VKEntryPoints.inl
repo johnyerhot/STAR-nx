@@ -52,6 +52,10 @@ VULKAN_INSTANCE_ENTRY_POINT(vkGetPhysicalDeviceXlibPresentationSupportKHR, false
 VULKAN_INSTANCE_ENTRY_POINT(vkCreateWaylandSurfaceKHR, false)
 #endif
 
+#if defined(VK_USE_PLATFORM_VI_NN) // pcsx2gs (Switch)
+VULKAN_INSTANCE_ENTRY_POINT(vkCreateViSurfaceNN, false)
+#endif
+
 #if defined(VK_USE_PLATFORM_METAL_EXT)
 VULKAN_INSTANCE_ENTRY_POINT(vkCreateMetalSurfaceEXT, false)
 #endif

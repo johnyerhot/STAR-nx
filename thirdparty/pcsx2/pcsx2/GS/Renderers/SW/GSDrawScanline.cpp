@@ -11,7 +11,9 @@
 #include <fstream>
 
 // Comment to disable all dynamic code generation.
+#ifndef __SWITCH__ // pcsx2gs (Switch): the JIT emits x86 (xbyak); the C++ rasterizer instead
 #define ENABLE_JIT_RASTERIZER
+#endif
 
 #if MULTI_ISA_COMPILE_ONCE
 // Lack of a better home

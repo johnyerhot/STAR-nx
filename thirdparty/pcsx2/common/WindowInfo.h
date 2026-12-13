@@ -15,7 +15,8 @@ struct WindowInfo
 		Win32,
 		X11,
 		Wayland,
-		MacOS
+		MacOS,
+		Horizon // pcsx2gs (Switch): window_handle is libnx's NWindow (VK_NN_vi_surface)
 	};
 
 	/// The type of the surface. Surfaceless indicates it will not be displayed on screen at all.

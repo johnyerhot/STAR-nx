@@ -9,9 +9,25 @@
 #include "GS/Renderers/SW/GSSetupPrimCodeGenerator.all.h"
 #include "GS/Renderers/SW/GSDrawScanlineCodeGenerator.all.h"
 #endif
-#ifdef ARCH_ARM64
+#if defined(ARCH_ARM64) && !defined(__SWITCH__)
 #include "GS/Renderers/SW/GSSetupPrimCodeGenerator.arm64.h"
 #include "GS/Renderers/SW/GSDrawScanlineCodeGenerator.arm64.h"
+#endif
+#if defined(__SWITCH__) // pcsx2gs (Switch): no JIT (GSDrawScanline.cpp's C++ rasterizer); the maps stay empty
+#include "GS/Renderers/Common/GSFunctionMap.h"
+MULTI_ISA_UNSHARED_START
+// (never called: GSDrawScanline::SetupDraw hands out the C++ functions; GSFunctionMap's virtual GetDefaultFunction
+// only needs them to compile)
+struct GSNoCodeGenerator
+{
+	GSNoCodeGenerator(u64, void*, size_t) {}
+	void Generate() {}
+	size_t GetSize() const { return 0; }
+	const void* GetCode() const { return nullptr; }
+};
+class GSSetupPrimCodeGenerator : public GSNoCodeGenerator { using GSNoCodeGenerator::GSNoCodeGenerator; };
+class GSDrawScanlineCodeGenerator : public GSNoCodeGenerator { using GSNoCodeGenerator::GSNoCodeGenerator; };
+MULTI_ISA_UNSHARED_END
 #endif
 
 struct GSScanlineLocalData;

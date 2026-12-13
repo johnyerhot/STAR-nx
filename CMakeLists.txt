@@ -69,8 +69,14 @@ if(STAR_PCSX2_GS AND (WIN32 OR (UNIX AND NOT APPLE)))
         target_link_libraries(star PRIVATE pcsx2gs_api)
     endif()
     target_link_libraries(ps2_runtime PRIVATE pcsx2gs_api)
-elseif(NINTENDO_SWITCH AND TARGET star)
-    # No PCSX2 GS on the Switch yet (switch/README.md): its C interface header only, for STAR's menus.
+elseif(NINTENDO_SWITCH AND STAR_PCSX2_GS)
+    # Switch: PCSX2's GS linked into STAR.nro (Vulkan on Mesa's NVK; thirdparty/pcsx2-gs/CMakeLists.txt, switch/README.md).
+    # The runtime calls its C interface directly (gs_pcsx2_backend.cpp, PS2X_PCSX2GS_STATIC).
+    add_subdirectory(thirdparty/pcsx2-gs EXCLUDE_FROM_ALL)
+    target_link_libraries(ps2_runtime PRIVATE pcsx2gs) # (private: the game code does not get its include path)
+    target_compile_definitions(ps2_runtime PRIVATE PS2X_PCSX2GS_STATIC=1)
+endif()
+if(NINTENDO_SWITCH AND TARGET star)
     target_include_directories(star PRIVATE "${CMAKE_SOURCE_DIR}/thirdparty/pcsx2-gs/include")
     target_compile_options(star PRIVATE ${STAR_SWITCH_FRAME_POINTERS})
     target_compile_options(ps2_runtime PRIVATE ${STAR_SWITCH_FRAME_POINTERS})
