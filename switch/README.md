@@ -25,7 +25,7 @@ ninja -C build-switch ps2_runtime ps2_iop raylib star_game_code star_game_code_h
 ## Status
 
 - [x] Runtime, IOP and the raylib stand-in compile for the Switch
-- [ ] Recompiled game code compiles for the Switch
+- [x] Recompiled game code compiles for the Switch (18,600 files, ~30 min on 6 cores, no errors)
 - [ ] STAR's own layer (`src/`) and an .nro that boots, logs over nxlink and plays sound (null GS)
 - [ ] Frame times measured on the Switch: the go/no-go for the rest
 - [ ] PCSX2's GS on NVK (Vulkan), shaders compiled ahead of time
