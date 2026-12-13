@@ -25,7 +25,7 @@ ninja -C build-switch star star-loader
 Mesa NVK for Horizon (`lib/libvulkan.a`) is expected at `/nvk` (`STAR_NVK_SDK`): mount the Demon's Souls port's
 `nvk-sdk` there (`docker run -v .../nvk-sdk:/nvk:ro ...`).
 
-## Running it (first test: no picture yet)
+## Running it
 
 `build-switch/sd/switch/STAR/` is the SD card's `switch/STAR/` folder: `STAR.nro`, `STAR settings.ini` (1x, smooth
 motion off) and `netlog.txt`. Put the disc image (`.chd` or `.iso`) in the same folder; the first one found is used.
@@ -33,8 +33,8 @@ motion off) and `netlog.txt`. Put the disc image (`.chd` or `.iso`) in the same 
 - Start it in full-RAM mode (hold R while starting a game, or a forwarder), not from the album applet.
 - `netlog.txt` holds `<PC address>:<port>`: the log goes to a TCP listener there (any `nc -lk <port> > log` will do).
   Without the file it goes to `logs/play_last.log` on the SD card (slower: every line is a card write).
-- `PS2X_GS_RENDERER=null` (switch/star_switch.cpp): nothing is drawn yet. The screen stays black while the game runs;
-  the log shows it running (`[threads]`, the frame pacing).
+- Put PCSX2's `resources/` folder (`thirdparty/pcsx2-gs/resources`) in the same folder: the GS reads its shaders
+  there. `PS2X_GS_RENDERER=null` (as an `--env` or in the settings) runs without drawing.
 
 ## Remote test runs
 
@@ -60,5 +60,5 @@ In play: tap Minus = Pause, Minus + L = save state, Minus + R = load state.
 - [x] Recompiled game code compiles for the Switch (18,600 files, ~30 min on 6 cores, no errors)
 - [x] STAR's own layer (`src/`) links into `build-switch/bin/STAR.nro` (null GS, sound, network log)
 - [x] ...and it boots on the Switch; in-game at 23 of 30 game frames a second (sys-clk 1785 MHz), VU1-bound
-- [ ] PCSX2's GS on NVK (Vulkan): builds and links; first run on the Switch to come
+- [x] PCSX2's GS on NVK (Vulkan): draws in-game, the default; 23.7 game frames a second, still VU1-bound
 - [ ] Controls for the hotkeys (F2 menu, save states), Switch defaults

@@ -4,7 +4,7 @@
 //   - the program's folder is sdmc:/switch/STAR (main.cpp programDir), and the working folder too;
 //   - the disc image: STAR_ISO, else the first .chd or .iso in that folder;
 //   - the runtime's defaults for the Switch: no whole-image read into memory (PS2X_CD_WARM=0), the renderer
-//     (PS2X_GS_RENDERER=null until PCSX2's GS runs on NVK), no spin before a vblank, pacing statistics in the log;
+//     PCSX2's GS (PS2X_GS_RENDERER=pcsx2, on NVK), no spin before a vblank, pacing statistics in the log;
 //   - netlog.txt in that folder ("<PC address>:<port>", e.g. 192.168.0.10:9000): stdout and stderr go to that TCP
 //     listener instead of logs/play_last.log on the SD card (star/play_log.cpp leaves them alone, STAR_NETLOG);
 //   - every thread created without a stack of its own gets 16 MB, as STAR.exe's main thread on Windows
@@ -203,7 +203,7 @@ void userAppInit(void)
     starProfRegisterThread(envGetMainThreadHandle());
     findDiscImage();
     defaultEnv("PS2X_CD_WARM", "0");
-    defaultEnv("PS2X_GS_RENDERER", "null");
+    defaultEnv("PS2X_GS_RENDERER", "pcsx2");
     // Mesa's shader disk cache: the second start (the cache there) crashed in malloc while NVK opened it; PCSX2
     // keeps its own pipeline cache
     defaultEnv("MESA_SHADER_CACHE_DISABLE", "true");
