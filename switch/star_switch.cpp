@@ -191,6 +191,62 @@ namespace
 
 extern "C" {
 
+// The heap, as libnx's own __libnx_initheap sets it up, but starting above any part the system still holds. The
+// homebrew loader runs the next .nro in this same process, and a STAR that ended with the fast exit leaves the GPU
+// service holding nv's 8 MB transfer memory in the heap (kernel view: borrowed, no access): the next STAR's malloc
+// handed out that block and faulted while NVK started (the occasional crash on runs after a bench). Below the last
+// such block the heap is not used (a few hundred MB of 3 GB, and only after a bench run).
+extern "C" {
+extern char *fake_heap_start, *fake_heap_end;
+extern size_t __nx_heap_size;
+size_t g_heapSkipped = 0;
+
+void __libnx_initheap(void)
+{
+    void *addr = nullptr;
+    size_t size = 0;
+    if (envHasHeapOverride())
+    {
+        addr = envGetHeapOverrideAddr();
+        size = envGetHeapOverrideSize();
+    }
+    else
+    {
+        if (__nx_heap_size == 0)
+        {
+            u64 available = 0, used = 0;
+            svcGetInfo(&available, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+            svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+            if (available > used + 0x200000)
+                size = (available - used - 0x200000) & ~size_t(0x1FFFFF);
+            if (size == 0)
+                size = 0x2000000 * 16;
+        }
+        else
+            size = __nx_heap_size;
+        if (R_FAILED(svcSetHeapSize(&addr, size)))
+            diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_HeapAllocFailed));
+    }
+    const u64 begin = reinterpret_cast<u64>(addr), end = begin + size;
+    u64 usable = begin;
+    for (u64 at = begin; at < end;)
+    {
+        MemoryInfo info{};
+        u32 page = 0;
+        if (R_FAILED(svcQueryMemory(&info, &page, at)) || info.size == 0)
+            break;
+        if (info.perm != Perm_Rw || info.attr != 0)
+            usable = std::min<u64>(info.addr + info.size, end);
+        at = info.addr + info.size;
+    }
+    if (end - usable < size / 2) // (never less than half of it)
+        usable = begin;
+    g_heapSkipped = usable - begin;
+    fake_heap_start = reinterpret_cast<char *>(usable);
+    fake_heap_end = reinterpret_cast<char *>(end);
+}
+}
+
 void userAppInit(void)
 {
     socketInitializeDefault();
@@ -199,12 +255,15 @@ void userAppInit(void)
     // the last user stopped it, nv freed its 8 MB transfer memory while the GPU service still held it (the kernel's
     // view of the block: heap, borrowed, no access); the next start's malloc handed out the same block and faulted.
     // One reference held from here keeps that block lent out once, for good.
-    nvInitialize();
     std::error_code error;
     fs::create_directories(kFolder, error);
     chdir(kFolder);
     takeOwnArguments();
     startNetLog();
+    nvInitialize(); // (after the log: a failure here is reported)
+    if (g_heapSkipped)
+        std::printf("[switch] heap: the first %zu MB skipped (memory an earlier run left with the system)\n",
+                    g_heapSkipped >> 20);
     starProfStart(g_benchSeconds > 0);
     starProfRegisterThread(envGetMainThreadHandle());
     findDiscImage();
@@ -265,6 +324,8 @@ void starSwitchFastExit(void)
             info.addr == reinterpret_cast<u64>(t.stackMirror))
             svcUnmapMemory(t.stackMirror, t.stackMem, info.size);
     }
+    // (The GPU stays as it is: nvExit here waited forever for the GPU service to give back nv's transfer memory.
+    // The next STAR steps over that memory instead: __libnx_initheap below.)
     __libnx_exit(0);
 }
 

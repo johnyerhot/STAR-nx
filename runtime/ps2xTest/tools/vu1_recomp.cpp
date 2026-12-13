@@ -1120,6 +1120,8 @@ namespace
                 out += "            const int32_t oldVi = " + vi(writtenVi) + ";\n";
             const UpperEmit up = upperEmit(d.upper);
             std::string fmacValue = up.value;
+            if (up.isFmac && gLiveFastV && fastFmac)
+                fmacValue = "fmacFastR" + up.fmacCall + ")"; // (the record from the plain operation: fmacFastF)
             std::string fmacDecl = "__m128 un;";
             std::string fmacAfter;
             if (known && up.isFmac)
@@ -1127,7 +1129,7 @@ namespace
                 known->fmacPos.push_back(known->pos);
                 if (known->pos == known->lastCollapsed)
                 {
-                    fmacValue = "fmacF" + up.fmacCall + ", fl)";
+                    fmacValue = std::string(gLiveFastV && fastFmac ? "fmacFastF" : "fmacF") + up.fmacCall + ", fl)";
                     fmacDecl = "__m128 un; FmacFlags fl;";
                     fmacAfter = " pushFmacFlags(vu, ctx, cyc, fl.mac, fl.status, fl.status | fl.extra | fAccScalar | stickyOf(fAccZ, fAccS));";
                 }

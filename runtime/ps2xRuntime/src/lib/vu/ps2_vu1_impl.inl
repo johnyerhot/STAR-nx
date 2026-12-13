@@ -3664,6 +3664,77 @@ struct VU1InterpreterAccess
         return fmacFastImpl<K, true>(vu, ctx, cycle, dest, s, t, a, normalized, accZero, accSign, accScalar);
     }
 
+    // fmacF / fmac (an FMAC that pushes its own MAC/status record) without fmacCore's range checks and exact fallback:
+    // the record from the plain operation, under the same rounding as fmacFastImpl (vu1_recomp's VU1_RECOMP_LIVE_FASTV).
+    // A MADD/MSUB whose product saturates still takes fmacF (fmacFastImpl's exception).
+    template <FK K>
+    static VU1_FORCE_INLINE __m128 fmacFastF(VU1Interpreter &vu, Vu1FastCtx &ctx, uint64_t cycle, uint32_t dest, __m128 s, __m128 t, __m128 a,
+                                             __m128 &normalized, FmacFlags &flags)
+    {
+        constexpr bool cross = K == FK::Opmsub || K == FK::Opmula;
+        constexpr bool productSum = K == FK::Madd || K == FK::Msub || K == FK::Opmsub;
+        const __m128 s0 = s;
+        const __m128 t0 = t;
+        if constexpr (cross)
+        {
+            s = _mm_shuffle_ps(s, s, _MM_SHUFFLE(3, 0, 2, 1));
+            t = _mm_shuffle_ps(t, t, _MM_SHUFFLE(3, 1, 0, 2));
+        }
+        const __m128 zero = _mm_setzero_ps();
+        __m128 result;
+        __m128 product = zero;
+        if constexpr (K == FK::Add)
+            result = _mm_add_ps(s, t);
+        else if constexpr (K == FK::Sub)
+            result = _mm_sub_ps(s, t);
+        else
+        {
+            product = _mm_mul_ps(s, t);
+            if constexpr (productSum)
+            {
+                const __m128 absProduct = _mm_and_ps(product, _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF)));
+                if (signAnyIn(_mm_cmpge_ps(absProduct, _mm_set1_ps(std::numeric_limits<float>::max())), dest))
+                    return fmacF<K>(vu, ctx, cycle, dest, s0, t0, a, normalized, flags);
+            }
+            if constexpr (K == FK::Mul || K == FK::Opmula)
+                result = product;
+            else if constexpr (K == FK::Madd)
+                result = _mm_add_ps(a, product);
+            else
+                result = _mm_sub_ps(a, product);
+        }
+        if constexpr (cross)
+            result = _mm_and_ps(result, destMask(0xEu));
+        if (dest != 0u)
+        {
+            const uint32_t sign = signBitsRev(result) & dest;
+            const uint32_t zeroBits = signBitsRev(_mm_cmpeq_ps(result, zero)) & dest;
+            uint32_t extra = 0u;
+            if constexpr (productSum)
+            {
+                extra = signAnyIn(product, dest) ? 2u : 0u;
+                if (signAnyIn(_mm_or_ps(_mm_cmpeq_ps(s, zero), _mm_cmpeq_ps(t, zero)), dest))
+                    extra |= 1u;
+            }
+            flags.mac = zeroBits | (sign << 4);
+            flags.status = (zeroBits != 0u ? 1u : 0u) | (sign != 0u ? 2u : 0u);
+            flags.extra = extra;
+        }
+        normalized = result;
+        return result;
+    }
+
+    template <FK K>
+    static VU1_FORCE_INLINE __m128 fmacFastR(VU1Interpreter &vu, Vu1FastCtx &ctx, uint64_t cycle, uint32_t dest, __m128 s, __m128 t, __m128 a,
+                                             __m128 &normalized)
+    {
+        FmacFlags flags;
+        const __m128 result = fmacFastF<K>(vu, ctx, cycle, dest, s, t, a, normalized, flags);
+        if (dest != 0u)
+            pushFmacFlags(vu, ctx, cycle, flags.mac, flags.status, flags.extra);
+        return result;
+    }
+
     // fmacFastV without the sticky zero/sign accumulation, for images where no instruction reads the status flag
     // (vu1_recomp checks; VU1_RECOMP_STICKY=1 keeps fmacFastV). Only the MAC/status of the segment's last FMAC
     // (fmacF + pushFmacFlags) remain exact; the sticky bits of the final status lose the other FMACs' contributions,
