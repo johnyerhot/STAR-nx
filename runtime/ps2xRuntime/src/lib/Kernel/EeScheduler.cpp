@@ -935,6 +935,28 @@ void ps2xEeFlushDeferredCycles() noexcept
         g_deferScheduler->accountCycles(0u);
 }
 
+// STAR (Switch port), as PCSX2's INTC_STAT spin detection: a game that reads INTC_STAT over and over, getting the same
+// value, waits for an interrupt (Shadow Tower Abyss's frame loop polls VBLANK start, 0x10bef0). Each pass of that loop
+// costs the host a register read and a checkpoint, and the EE's time, which brings the vblank, only moves by the few
+// cycles a pass is charged: on a slow host the vblank came late (the Switch: 60-70% of full speed, the game thread
+// spinning 70% of the time). Its time now jumps to the next due event, which is what the spinning would have reached;
+// the host pacing then sleeps the real time away. Events posted by other threads still arrive at once.
+// PS2X_INTC_SPIN_SKIP=0: off (the loop spins as before).
+void EeScheduler::skipToNextEvent() noexcept
+{
+    const uint64_t next = m_nextDeadlineCycle.load(std::memory_order_acquire);
+    const uint64_t now = m_eeCycle + g_ps2xEeDeferred;
+    if (next == 0u || next <= now)
+        return;
+    g_ps2xEeDeferred += std::min<uint64_t>(next - now, vblankPeriodCycles());
+}
+
+void ps2xEeSkipToNextEvent() noexcept
+{
+    if (t_onEeThread && g_deferScheduler)
+        g_deferScheduler->skipToNextEvent();
+}
+
 
 void EeScheduler::accountCycles(uint32_t cycles) noexcept
 {

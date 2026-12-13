@@ -32,6 +32,22 @@ extern std::atomic<uint32_t> g_gsDownloadSerial; // gs_frontend.cpp
 void ps2xWakeEeForGsInterrupt() noexcept;          // EeScheduler.cpp
 
 void ps2xEeFlushDeferredCycles() noexcept; // Kernel/EeScheduler.cpp
+void ps2xEeSkipToNextEvent() noexcept;     // Kernel/EeScheduler.cpp
+
+namespace
+{
+    // INTC_STAT reads in a row that found the same value, with no other I/O register read or written between them:
+    // the game is polling for an interrupt (EeScheduler::skipToNextEvent). EE thread only (I/O reads are made there).
+    thread_local uint32_t t_intcSpinValue = 0u;
+    thread_local uint32_t t_intcSpinReads = 0u;
+    constexpr uint32_t kIntcSpinReads = 8u;
+
+    bool intcSpinSkipEnabled()
+    {
+        static const bool enabled = [] { const char *v = std::getenv("PS2X_INTC_SPIN_SKIP"); return !(v && *v == '0'); }();
+        return enabled;
+    }
+}
 void ps2xEeClearLatchedDmac(uint32_t channels); // Kernel/EeScheduler.cpp
 
 // Host time (steady_clock, ns) of the last emulated vblank: set by the scheduler (EeScheduler.cpp, VBlankStart).
@@ -1980,6 +1996,7 @@ void ps2xRaiseIntcStat(uint32_t bits) noexcept
 bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 {
     ps2xEeFlushDeferredCycles(); // the exact EE cycle for timers, DMA and the scheduler (EeScheduler::checkpointDue)
+    t_intcSpinReads = 0u; // (any write ends a run of INTC_STAT polls)
     // toIPU CHCR written with STR = 0 while the channel is running: only STR is cleared, the other fields (mode, the
     // TAG of the block in progress) stay as they are (EE Users Manual: "fields other than STR can only be written
     // when the DMA is stopped"; PCSX2's DmaExec). Sony's ezmpeg player stops toIPU with CHCR = 5, reads CHCR back and
@@ -3500,7 +3517,21 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
         }
     }
     if (address == kIntcStatAddress)
-        return g_intcStat.load(std::memory_order_acquire);
+    {
+        const uint32_t value = g_intcStat.load(std::memory_order_acquire);
+        if (value != t_intcSpinValue)
+        {
+            t_intcSpinValue = value;
+            t_intcSpinReads = 0u;
+        }
+        else if (++t_intcSpinReads >= kIntcSpinReads && intcSpinSkipEnabled())
+        {
+            t_intcSpinReads = 0u;
+            ps2xEeSkipToNextEvent();
+        }
+        return value;
+    }
+    t_intcSpinReads = 0u;
     {
         // PS2X_PATH_READ_LOG=1 (STAR 2026-11-24, a diagnostic): once a second, what the game's "are the paths idle"
         // poll (sceGsSyncPath) reads: the stored D1_CHCR, D2_CHCR, VIF1_STAT, GIF_STAT and whether VU1 counts as busy.

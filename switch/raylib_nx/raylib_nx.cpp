@@ -38,29 +38,79 @@ namespace
     }
 
     // --- Gamepad: the first player's controller (handheld or the first Joy-Con pair / Pro Controller) ---
+    // One state for every reader (raylib's gamepad calls, GLFW's, the keys below), polled at most every 4 ms by
+    // whichever thread asks first. Minus is a modifier the game never sees:
+    //   tap Minus alone     = the game's Pause (STAR binds Pause, the PS2's Select, to the P key too: P is pressed)
+    //   Minus held + L / R  = F5 / F9, the runtime's save state / load state keys
+    // While Minus is held, L and R are hidden from the game as well. (The runtime's own Select = SaveLoad command never
+    // fires: Back, the button it watches, is never reported.)
+    Mutex g_padLock;
     PadState g_pad;
     bool g_padReady = false;
-    uint64_t g_buttonsNow = 0;
-    uint64_t g_buttonsBefore = 0;
+    uint64_t g_padPolledAt = 0;
+    uint64_t g_rawBefore = 0;
+    uint64_t g_buttonsNow = 0;    // what the game sees
+    uint64_t g_buttonsBefore = 0; // (raylib's pressed / released)
     HidAnalogStickState g_sticks[2] = {};
-
-    void padInitOnce()
-    {
-        if (g_padReady)
-            return;
-        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-        padInitializeDefault(&g_pad);
-        g_padReady = true;
-    }
+    bool g_minusCombo = false;     // a combination was used while Minus is held: its release is no Pause
+    uint64_t g_pauseUntil = 0;     // the P key is down until this tick
+    bool g_pausePressed = false, g_saveStatePressed = false, g_loadStatePressed = false; // taken by IsKeyPressed
 
     void padPoll()
     {
-        padInitOnce();
+        mutexLock(&g_padLock);
+        const uint64_t now = armGetSystemTick();
+        if (g_padReady && armTicksToNs(now - g_padPolledAt) < 4'000'000)
+        {
+            mutexUnlock(&g_padLock);
+            return;
+        }
+        if (!g_padReady)
+        {
+            padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+            padInitializeDefault(&g_pad);
+            g_padReady = true;
+        }
+        g_padPolledAt = now;
         padUpdate(&g_pad);
-        g_buttonsBefore = g_buttonsNow;
-        g_buttonsNow = padGetButtons(&g_pad);
+        const uint64_t raw = padGetButtons(&g_pad);
+        const uint64_t down = raw & ~g_rawBefore;
         g_sticks[0] = padGetStickPos(&g_pad, 0);
         g_sticks[1] = padGetStickPos(&g_pad, 1);
+        uint64_t game = raw & ~static_cast<uint64_t>(HidNpadButton_Minus);
+        if (raw & HidNpadButton_Minus)
+        {
+            if (down & HidNpadButton_L)
+                g_saveStatePressed = g_minusCombo = true;
+            if (down & HidNpadButton_R)
+                g_loadStatePressed = g_minusCombo = true;
+            game &= ~static_cast<uint64_t>(HidNpadButton_L | HidNpadButton_R);
+        }
+        else if (g_rawBefore & HidNpadButton_Minus)
+        {
+            if (!g_minusCombo)
+            {
+                g_pausePressed = true;
+                g_pauseUntil = now + armNsToTicks(120'000'000); // held long enough for the game's 30 Hz pad read
+            }
+            g_minusCombo = false;
+        }
+        g_rawBefore = raw;
+        g_buttonsBefore = g_buttonsNow;
+        g_buttonsNow = game;
+        mutexUnlock(&g_padLock);
+    }
+
+    void padInitOnce() { padPoll(); }
+
+    bool takeFlag(bool &flag)
+    {
+        padPoll();
+        mutexLock(&g_padLock);
+        const bool was = flag;
+        flag = false;
+        mutexUnlock(&g_padLock);
+        return was;
     }
 
     // raylib names buttons by position. The Switch's face buttons sit where a PlayStation pad's do (B bottom, A right,
@@ -215,11 +265,27 @@ void WaitTime(double seconds)
 }
 
 // ---------------------------------------------------------------- keyboard and mouse: none on the Switch
-bool IsKeyPressed(int) { return false; }
+// The Minus combinations of padPoll as keys: P (STAR's Pause), F5 (save state), F9 (load state).
+bool IsKeyPressed(int key)
+{
+    switch (key)
+    {
+    case KEY_P: return takeFlag(g_pausePressed);
+    case KEY_F5: return takeFlag(g_saveStatePressed);
+    case KEY_F9: return takeFlag(g_loadStatePressed);
+    default: return false;
+    }
+}
 bool IsKeyPressedRepeat(int) { return false; }
-bool IsKeyDown(int) { return false; }
+bool IsKeyDown(int key)
+{
+    if (key != KEY_P)
+        return false;
+    padPoll();
+    return armGetSystemTick() < g_pauseUntil;
+}
 bool IsKeyReleased(int) { return false; }
-bool IsKeyUp(int) { return true; }
+bool IsKeyUp(int key) { return !IsKeyDown(key); }
 int GetKeyPressed(void) { return 0; }
 int GetCharPressed(void) { return 0; }
 void SetExitKey(int) {}
@@ -406,7 +472,7 @@ void SetTraceLogCallback(TraceLogCallback) {}
 
 // ---------------------------------------------------------------- GLFW gamepad (ps2_host_gamepads.cpp reads pads this way
 // when there is no SDL3). GLFW's layout is positional, Xbox-named: A = bottom (Switch B), B = right (Switch A),
-// X = left (Switch Y), Y = top (Switch X). Any thread may ask, so it has its own PadState under a lock.
+// X = left (Switch Y), Y = top (Switch X). The state is padPoll's (Minus never shows: Back stays up).
 struct GlfwGamepadState
 {
     unsigned char buttons[15];
@@ -418,24 +484,15 @@ int glfwGetGamepadState(int jid, GlfwGamepadState *state)
 {
     if (jid != 0 || !state)
         return 0;
-    static Mutex lock;
-    static PadState pad;
-    static bool ready = false;
-    mutexLock(&lock);
-    if (!ready)
-    {
-        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-        padInitializeDefault(&pad);
-        ready = true;
-    }
-    padUpdate(&pad);
-    const uint64_t b = padGetButtons(&pad);
-    const HidAnalogStickState l = padGetStickPos(&pad, 0);
-    const HidAnalogStickState r = padGetStickPos(&pad, 1);
-    mutexUnlock(&lock);
+    padPoll();
+    mutexLock(&g_padLock);
+    const uint64_t b = g_buttonsNow;
+    const HidAnalogStickState l = g_sticks[0];
+    const HidAnalogStickState r = g_sticks[1];
+    mutexUnlock(&g_padLock);
     static constexpr uint64_t kOrder[15] = {
         HidNpadButton_B, HidNpadButton_A, HidNpadButton_Y, HidNpadButton_X, HidNpadButton_L, HidNpadButton_R,
-        HidNpadButton_Minus, HidNpadButton_Plus, 0, HidNpadButton_StickL, HidNpadButton_StickR,
+        0, HidNpadButton_Plus, 0, HidNpadButton_StickL, HidNpadButton_StickR,
         HidNpadButton_Up, HidNpadButton_Right, HidNpadButton_Down, HidNpadButton_Left};
     for (int i = 0; i < 15; ++i)
         state->buttons[i] = (kOrder[i] && (b & kOrder[i])) ? 1u : 0u;

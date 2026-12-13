@@ -295,6 +295,8 @@ public:
     void postEvent(EeEvent event);
     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
     void accountCycles(uint32_t cycles) noexcept;
+    // The game polls INTC_STAT for an interrupt (ps2_memory.cpp): its time jumps to the next due event (EE thread).
+    void skipToNextEvent() noexcept;
     uint64_t skipIdleCycles() noexcept;
     [[nodiscard]] bool isExecutingGuest() const noexcept;
 
