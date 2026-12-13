@@ -6,7 +6,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 
 - In-game, walking, sys-clk 1785 MHz: **29.5–29.6 of 30 game frames a second** (99% of fields). Graphics: PCSX2's
   Vulkan GS on NVK, the default renderer.
-- Stock clock (1020 MHz): not measured yet. That is the next step (see below).
+- Stock clock (1020 MHz), same build: **23.3 game frames a second** (78% of fields). VU1-bound: VU1 busy 17.0k of
+  29.0k samples, the EE waits 45% of its idle time in `asyncvif::sync` (for VU1). EE 10.3k, IOP 12.1k, GS 9.3k,
+  GIF 2.4k. Three VU1 programs (fastBlock hashes 10711634961815289137, 11262513254852790305, 279811100552489364)
+  are 57% of VU1. Log: netlogs/session-20261213-100632.log.
 - Busy samples per thread in a 60 s bench (~29,300 samples each = one full core):
 
   | Thread | Busy | Notes |
@@ -75,8 +78,8 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Next steps
 
-1. **Bench at stock clock (1020 MHz):** sys-clk off for the loader, full loader reset, one `--walk` run. It shows how
-   far below 30 we are and which thread holds up the frame there. Optimize that thread next.
+1. **Stock clock is VU1-bound (23.3 fps):** the critical path is EE → VU1 (EE waits in `asyncvif::sync`). Optimize
+   the three hot VU1 programs first; ~25–30% off the VU1 path is needed for 30 fps at 1020 MHz.
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
