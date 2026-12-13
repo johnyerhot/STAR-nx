@@ -61,4 +61,5 @@ In play: tap Minus = Pause, Minus + L = save state, Minus + R = load state.
 - [x] STAR's own layer (`src/`) links into `build-switch/bin/STAR.nro` (null GS, sound, network log)
 - [x] ...and it boots on the Switch; in-game at 23 of 30 game frames a second (sys-clk 1785 MHz), VU1-bound
 - [x] PCSX2's GS on NVK (Vulkan): draws in-game, the default; 23.7 game frames a second, still VU1-bound
+- [x] VU1, IOP and EE optimizations: 29.5 of 30 game frames a second in-game (1785 MHz). Details and next steps: NOTES.md
 - [ ] Controls for the hotkeys (F2 menu, save states), Switch defaults

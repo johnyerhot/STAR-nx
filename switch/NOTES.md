@@ -1,0 +1,83 @@
+# Switch port: working notes
+
+Where the port stands, how to measure it and what is left. Build and run steps are in README.md.
+
+## State (2026-12-13)
+
+- In-game, walking, sys-clk 1785 MHz: **29.5–29.6 of 30 game frames a second** (99% of fields). Graphics: PCSX2's
+  Vulkan GS on NVK, the default renderer.
+- Stock clock (1020 MHz): not measured yet. That is the next step (see below).
+- Busy samples per thread in a 60 s bench (~29,300 samples each = one full core):
+
+  | Thread | Busy | Notes |
+  |---|---|---|
+  | VU1 | 12.6k | generated VU1 code; ~66% FMACs |
+  | EE game | 8.6k | game code, scratchpad DMA memmove |
+  | IOP | 8.4k | SPU2 mix, IOP interpreter |
+  | GS | ~8.0k | mostly PCSX2's own work |
+  | GIF | 1.3k | ~45% queue copy (memmove in Enqueue) |
+
+  About 1.3 of the 3 cores in total. At 1785 MHz the limit is no longer total CPU but which thread holds up a frame.
+
+## Measuring
+
+- Bench: `python3 -I switch/bench.py <switch-ip> --nro build-switch/bin/STAR.nro --bench 60 --walk
+  [--env N=V] [--put L:R]`. Logs: `netlogs`.
+- **Loader reset:** hbloader runs each .nro in the same process, and a fast exit leaves GPU memory borrowed. STAR's
+  own `__libnx_initheap` starts the heap above it, but after about 3 runs the loader needs a full reset: close the
+  software from Home, start the homebrew menu holding R, start star-loader.
+- PC samples for one thread: `--env STAR_PROF_PCS=<thread name>`; map the addresses with
+  `/opt/devkitpro/devkitA64/bin/aarch64-none-elf-addr2line -e build-switch/bin/STAR -i -s -a -f` (in the docker image).
+- `PS2X_IOP_THREAD_LOG=1`: per-IOP-thread run and idle cycles.
+- PCSX2 GS options: `PS2X_PCSX2_<KEY>` (gs_pcsx2_backend.cpp `kOptions`).
+- Build: `sudo docker run --rm -v "$PWD":/w -v <nvk-sdk>:/nvk:ro -w /w devkitpro/devkita64
+  ninja -C build-switch star [star-loader]`. Editing `ps2_runtime.h`, `ps2_memory.h`, `ps2_vu1.h` or
+  `ps2_vu1_hooks.h` rebuilds the ~18,600 game files (~30 min).
+- Regenerating VU1 code after a `vu1_recomp` change (x86 host build in `build/`):
+  ```
+  cmake --build build --target vu1_recomp -- -j6
+  rm -rf build/vu1_staging && mkdir build/vu1_staging
+  LD_LIBRARY_PATH=build/bin build/runtime/ps2xTest/vu1_recomp build/vu1_images build/vu1_staging
+  cp build/vu1_staging/*.cpp generated/vu1/
+  ```
+
+## What was done (from ~23 game fps)
+
+| Change | Commit | Effect |
+|---|---|---|
+| INTC_STAT spin skip (guest vblank poll) | d3af4d2 | EE no longer spins ~70% |
+| PCSX2 Vulkan GS on NVK; no VK memory budget; no Mesa shader disk cache | b01e628, 2041c58, cd17920 | picture |
+| No full renormalization after generic EFU ops | c776cd8 | ~2% of VU1 |
+| NEON sign tests in the FMAC path (`signAnyIn`, `signAllIn`, `signBitsRev`, `blendFull`) | 15baa8c | 23 → 26 fps |
+| Fast FMACs in flag-live segments (`VU1_RECOMP_LIVE_FASTV`, default on) | ebb35fb | → 28.4 fps |
+| Fast record FMACs (`fmacFastF`, `fmacFastR`); heap skips memory a previous run left | 09cc9bc | → 29.1 fps; fixes the random crashes |
+| IOP loop and SPU2 voice stepping cheaper; SPU2 inlining | 189679c, 8d31d82 | IOP −26% |
+| VU1 self loops keep registers across passes (`VU1_RECOMP_LOOP_REGS`, default on) | d12050c | VU1 −5.5% → 29.5 fps |
+| EE checkpoints reuse their event deque | c111e5d | small |
+
+**Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
+regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
+
+## Tried, no gain
+
+- `-O3` on VU1 code; a shorter IOP idle spin; `PS2X_MTVU_VBLANK_WAIT=0`.
+- GS options: preloading 1 (same), preloading 0 (+20% GS), blending 0 (same). Defaults kept.
+- The GIF→GS double copy: ~2% of a core in all. Removing it needs a different queue design. Not worth it now.
+- Register caching across VU1 segments in general: entry/exit/stalls are only ~14% of VU1 time.
+
+## Crashes and their causes (fixed)
+
+- Crash in `nvInitialize`/`tmemCreate`/malloc, or no log at all: GPU memory from the previous run in the same process
+  was still borrowed. Fix: STAR's own `__libnx_initheap` (switch/star_switch.cpp). `nvExit` at exit hangs, so the
+  fast exit keeps the pause + unmap + `__libnx_exit` path.
+- The crash report prints the heap bounds and the fault page's memory info. Allocator frames are skipped to name the
+  real caller.
+
+## Next steps
+
+1. **Bench at stock clock (1020 MHz):** sys-clk off for the loader, full loader reset, one `--walk` run. It shows how
+   far below 30 we are and which thread holds up the frame there. Optimize that thread next.
+2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
+3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
+4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
+5. The user declined trying the 4th core (forwarder / core 3) for now.
