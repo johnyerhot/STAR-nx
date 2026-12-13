@@ -10,6 +10,9 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   29.0k samples, the EE waits 45% of its idle time in `asyncvif::sync` (for VU1). EE 10.3k, IOP 12.1k, GS 9.3k,
   GIF 2.4k. Three VU1 programs (fastBlock hashes 10711634961815289137, 11262513254852790305, 279811100552489364)
   are 57% of VU1. Log: netlogs/session-20261213-100632.log.
+- After 228f7b7 (sticky status bits only where read): **25.7 fps at 1020 MHz**, VU1 −17% per frame. New VU profile
+  (session-20261213-101427.log): MADD saturation check in fmacFastImpl ~14% (likely FMAC latency skid), memcpy 6%,
+  qaddr 5%, readScene 5%, normalizeResult 3%, ready/stall bookkeeping (rmax, setReady4) ~5%.
 - Busy samples per thread in a 60 s bench (~29,300 samples each = one full core):
 
   | Thread | Busy | Notes |
@@ -57,6 +60,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | IOP loop and SPU2 voice stepping cheaper; SPU2 inlining | 189679c, 8d31d82 | IOP −26% |
 | VU1 self loops keep registers across passes (`VU1_RECOMP_LOOP_REGS`, default on) | d12050c | VU1 −5.5% → 29.5 fps |
 | EE checkpoints reuse their event deque | c111e5d | small |
+| Sticky status only for images that read bits 6-11 (FSAND 0x001 does not) | 228f7b7 | stock 23.3 → 25.7 fps |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
