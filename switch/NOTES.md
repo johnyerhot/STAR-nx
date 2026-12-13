@@ -80,6 +80,13 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
   true on the Switch's VU thread). divOp with a branch-free normalization alone: 27.6. Same-build noise (163bd10:
   28.2, 28.2, 27.9) is about +-0.3 fps: a change under ~0.5 fps needs two runs or more. bench.py sometimes prints no summary (the "measuring end" marker lands inside a
   vblank-stats line); the flips rate can be taken from those lines.
+- Dec 13, libraries and toolchain checked: GCC 15.2, newlib's memcpy is ARM's optimized-routines one, sse2neon 1.8.0
+  (its slow ops already replaced in the hot VU paths), NVK the only Vulkan driver. Frame pointers off
+  (`-DSTAR_SWITCH_FP=OFF`) + no FPCR write per GIF packet when the rounding mode stays: 28.51 fps vs 28.59 for the same
+  build with them (one run each; that build's five runs: 28.45-28.84). No gain, and without frame pointers the
+  profiler cannot tell waits from work, so they stay on. The FPCR skip is kept (GIF thread, fesetround was 3.4% of it).
+  TLS reads (`-mtp=soft` is libnx's: each thread_local read is a call to __aarch64_read_tp, ~1.4% of the VU thread)
+  come from per-run code, no single hot spot.
 - MADD saturation check: a fused multiply-add in saturated lanes (lengthens the accumulator chain) and a select built
   from the product's sign bit gave nothing; the select on the product itself (72ecff8) did.
 - Core placement `STAR_CORES=GameThread=0,GIFThread=0,VUThread=1,GSThread=2,IOPThread=2` (stock): 26.4 → 23.9 fps,

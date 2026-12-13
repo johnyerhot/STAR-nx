@@ -688,7 +688,10 @@ namespace ps2x::asyncvif
                 const long long chunkStart = chunkLog > 0.0 ? steadyNs() : 0;
                 for (const GifPacketRef &packet : chunk.packets)
                 {
-                    _mm_setcsr(packet.mxcsr);
+                    // (only on a change: on ARM, sse2neon's _mm_setcsr writes FPCR through fesetround, slow even when
+                    // the mode stays; reading it is cheap)
+                    if (_mm_getcsr() != packet.mxcsr)
+                        _mm_setcsr(packet.mxcsr);
                     g_gsTracePath = packet.path;
                     if (s_gifProcessor)
                         s_gifProcessor(chunk.data.data() + packet.offset, packet.size);

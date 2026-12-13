@@ -49,8 +49,14 @@ if(NINTENDO_SWITCH)
     include_directories(BEFORE "${CMAKE_SOURCE_DIR}/switch/include/x86-intrinsics")
     add_subdirectory(switch)
     # Frame pointers in the runtime and STAR's own code (not the generated game code): the profiler puts a thread's
-    # waits down to the function that waits (switch/prof_switch.cpp).
-    set(STAR_SWITCH_FRAME_POINTERS -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer)
+    # waits down to the function that waits (switch/prof_switch.cpp). STAR_SWITCH_FP=OFF: none (a
+    # register more and no frame records), for play builds; the profile then has no callers.
+    option(STAR_SWITCH_FP "Frame pointers in the Switch runtime (profiler callers)" ON)
+    if(STAR_SWITCH_FP)
+        set(STAR_SWITCH_FRAME_POINTERS -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer)
+    else()
+        set(STAR_SWITCH_FRAME_POINTERS "")
+    endif()
 endif()
 
 add_subdirectory(runtime EXCLUDE_FROM_ALL)
