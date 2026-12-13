@@ -382,4 +382,71 @@ void DrawText(const char *, int, int, int, Color) {}
 int MeasureText(const char *, int) { return 0; }
 void rlDrawRenderBatchActive(void) {}
 
+// ---------------------------------------------------------------- sounds and images (the launcher's and screenshots'; none here)
+Sound LoadSoundFromWave(Wave) { return Sound{}; }
+Wave LoadWaveFromMemory(const char *, const unsigned char *, int) { return Wave{}; }
+void UnloadWave(Wave) {}
+void UnloadSound(Sound) {}
+void StopSound(Sound) {}
+bool IsSoundPlaying(Sound) { return false; }
+void SetSoundVolume(Sound, float) {}
+void SetSoundPitch(Sound, float) {}
+Image GenImageColor(int, int, Color) { return Image{}; }
+Image LoadImageFromScreen(void) { return Image{}; }
+void UnloadImage(Image) {}
+bool ExportImage(Image, const char *) { return false; }
+Color Fade(Color color, float alpha)
+{
+    alpha = std::clamp(alpha, 0.0f, 1.0f);
+    color.a = static_cast<unsigned char>(255.0f * alpha);
+    return color;
+}
+Vector2 GetMonitorPosition(int) { return Vector2{0.0f, 0.0f}; }
+void SetTraceLogCallback(TraceLogCallback) {}
+
+// ---------------------------------------------------------------- GLFW gamepad (ps2_host_gamepads.cpp reads pads this way
+// when there is no SDL3). GLFW's layout is positional, Xbox-named: A = bottom (Switch B), B = right (Switch A),
+// X = left (Switch Y), Y = top (Switch X). Any thread may ask, so it has its own PadState under a lock.
+struct GlfwGamepadState
+{
+    unsigned char buttons[15];
+    float axes[6];
+};
+int glfwJoystickIsGamepad(int jid) { return jid == 0 ? 1 : 0; }
+const char *glfwGetGamepadName(int jid) { return jid == 0 ? "Nintendo Switch controller" : nullptr; }
+int glfwGetGamepadState(int jid, GlfwGamepadState *state)
+{
+    if (jid != 0 || !state)
+        return 0;
+    static Mutex lock;
+    static PadState pad;
+    static bool ready = false;
+    mutexLock(&lock);
+    if (!ready)
+    {
+        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+        padInitializeDefault(&pad);
+        ready = true;
+    }
+    padUpdate(&pad);
+    const uint64_t b = padGetButtons(&pad);
+    const HidAnalogStickState l = padGetStickPos(&pad, 0);
+    const HidAnalogStickState r = padGetStickPos(&pad, 1);
+    mutexUnlock(&lock);
+    static constexpr uint64_t kOrder[15] = {
+        HidNpadButton_B, HidNpadButton_A, HidNpadButton_Y, HidNpadButton_X, HidNpadButton_L, HidNpadButton_R,
+        HidNpadButton_Minus, HidNpadButton_Plus, 0, HidNpadButton_StickL, HidNpadButton_StickR,
+        HidNpadButton_Up, HidNpadButton_Right, HidNpadButton_Down, HidNpadButton_Left};
+    for (int i = 0; i < 15; ++i)
+        state->buttons[i] = (kOrder[i] && (b & kOrder[i])) ? 1u : 0u;
+    constexpr float kScale = 1.0f / static_cast<float>(JOYSTICK_MAX);
+    state->axes[0] = l.x * kScale;
+    state->axes[1] = -l.y * kScale;
+    state->axes[2] = r.x * kScale;
+    state->axes[3] = -r.y * kScale;
+    state->axes[4] = (b & HidNpadButton_ZL) ? 1.0f : -1.0f;
+    state->axes[5] = (b & HidNpadButton_ZR) ? 1.0f : -1.0f;
+    return 1;
+}
+
 } // extern "C"

@@ -22,11 +22,23 @@ cmake -S . -B build-switch -G Ninja -DCMAKE_TOOLCHAIN_FILE=/w/switch/cmake/switc
 ninja -C build-switch ps2_runtime ps2_iop raylib star_game_code star_game_code_huge star_vu1_code
 ```
 
+## Running it (first test: no picture yet)
+
+`build-switch/sd/switch/STAR/` is the SD card's `switch/STAR/` folder: `STAR.nro`, `STAR settings.ini` (1x, smooth
+motion off) and `netlog.txt`. Put the disc image (`.chd` or `.iso`) in the same folder; the first one found is used.
+
+- Start it in full-RAM mode (hold R while starting a game, or a forwarder), not from the album applet.
+- `netlog.txt` holds `<PC address>:<port>`: the log goes to a TCP listener there (any `nc -lk <port> > log` will do).
+  Without the file it goes to `logs/play_last.log` on the SD card (slower: every line is a card write).
+- `PS2X_GS_RENDERER=null` (switch/star_switch.cpp): nothing is drawn yet. The screen stays black while the game runs;
+  the log shows it running (`[threads]`, the frame pacing).
+
 ## Status
 
 - [x] Runtime, IOP and the raylib stand-in compile for the Switch
 - [x] Recompiled game code compiles for the Switch (18,600 files, ~30 min on 6 cores, no errors)
-- [ ] STAR's own layer (`src/`) and an .nro that boots, logs over nxlink and plays sound (null GS)
+- [x] STAR's own layer (`src/`) links into `build-switch/bin/STAR.nro` (null GS, sound, network log)
+- [ ] ...and it boots on the Switch
 - [ ] Frame times measured on the Switch: the go/no-go for the rest
 - [ ] PCSX2's GS on NVK (Vulkan), shaders compiled ahead of time
 - [ ] Controls for the hotkeys (F2 menu, save states), Switch defaults

@@ -66,4 +66,7 @@ if(STAR_PCSX2_GS AND (WIN32 OR (UNIX AND NOT APPLE)))
         target_link_libraries(star PRIVATE pcsx2gs_api)
     endif()
     target_link_libraries(ps2_runtime PRIVATE pcsx2gs_api)
+elseif(NINTENDO_SWITCH AND TARGET star)
+    # No PCSX2 GS on the Switch yet (switch/README.md): its C interface header only, for STAR's menus.
+    target_include_directories(star PRIVATE "${CMAKE_SOURCE_DIR}/thirdparty/pcsx2-gs/include")
 endif()

@@ -155,8 +155,40 @@ GSThreadedBackend::~GSThreadedBackend()
         m_worker.join();
 }
 
+// STAR (Switch port): PS2X_GS_RENDERER=null draws nothing. It takes the raw GIF stream as PCSX2's GS does and drops
+// it, so a run costs the game's own threads what it will with PCSX2's GS, without one: for timing the game on a machine
+// that has no renderer yet (switch/README.md).
+class GSNullBackend final : public GSRasterBackend
+{
+public:
+    void Initialize(uint8_t *, uint32_t) override {}
+    void Reset() override {}
+    void Submit(const GSPrimitiveBatch &) override {}
+    void LoadClut(const GSTex0Reg &, const GSTexClutReg &) override {}
+    void BeginTransfer(const GSTransferCommand &) override {}
+    void UploadImage(const uint8_t *, uint32_t) override {}
+    void Flush() override {}
+    void TextureFlush() override {}
+    void Sync(GSSyncReason) override {}
+    PresentationFrame Present(const GSPresentationRequest &) override { return {}; }
+    bool ClearFramebuffer(const GSContext &, uint32_t) override { return true; }
+    uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) override
+    {
+        std::memset(dst, 0, maxBytes);
+        return maxBytes;
+    }
+    uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { return 0u; }
+    void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {}
+    void SnapshotVram(std::vector<uint8_t> &out) const override { out.clear(); }
+    GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
+    bool WantsRawGif() const override { return true; }
+    void RawGif(const uint8_t *, uint32_t) override {}
+};
+
 std::unique_ptr<GSRasterBackend> GSThreadedBackend::MakeDefault()
 {
+    if (const char *renderer = std::getenv("PS2X_GS_RENDERER"); renderer && std::strcmp(renderer, "null") == 0)
+        return std::make_unique<GSNullBackend>();
     const char *value = std::getenv("PS2X_GS_THREAD");
     const bool enabled = (value && *value) ? *value != '0' : s_enabledByDefault.load();
     const char *gpu = std::getenv("PS2X_GS_GPU");

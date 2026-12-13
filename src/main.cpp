@@ -791,6 +791,10 @@ namespace
     fs::path programDir(const char *argv0)
     {
         std::error_code error;
+#if defined(__SWITCH__)
+        (void)argv0;
+        return fs::path("sdmc:/switch/STAR"); // (switch/star_switch.cpp)
+#endif
 #if defined(__linux__)
         if (const fs::path self = fs::read_symlink("/proc/self/exe", error); !error && !self.empty())
             return self.parent_path();
@@ -844,7 +848,9 @@ int main(int argc, char *argv[])
     if (!updatedFrom.empty())
         std::this_thread::sleep_for(std::chrono::milliseconds(400));
     star::startPlayLog(exeDir);
+#if defined(STAR_HAS_LAUNCHER)
     star::update::cleanUp(exeDir); // what an update left behind (nothing to do when there was none)
+#endif
     if (!updatedFrom.empty())
         say("updated from version " + updatedFrom + " to " + star::kVersion);
     SetTraceLogCallback(&raylibLog);

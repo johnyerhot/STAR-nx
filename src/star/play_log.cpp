@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <system_error>
 #include <thread>
 
@@ -49,6 +50,10 @@ namespace star
             // desktop or file manager, stdout is /dev/null or the session's journal socket: the log takes it.
             if (isatty(STDOUT_FILENO))
                 return true;
+#if defined(__SWITCH__)
+            if (std::getenv("STAR_NETLOG")) // the Switch's network log (switch/star_switch.cpp)
+                return true;
+#endif
             struct stat info{};
             if (fstat(STDOUT_FILENO, &info) != 0)
                 return false;

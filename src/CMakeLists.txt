@@ -115,6 +115,21 @@ elseif(UNIX AND NOT APPLE)
     # MSVC's linker goes back for it; here the table is asked for up front.
     target_link_options(star PRIVATE "LINKER:--undefined=g_ps2RecompiledFunctionTable")
     set_target_properties(star PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "\$ORIGIN")
+elseif(NINTENDO_SWITCH)
+    # The Switch (switch/README.md): one static executable, turned into STAR.nro below. The function
+    # table is asked for up front for the same reason as on Linux.
+    target_compile_options(star PRIVATE -fno-strict-aliasing)
+    target_link_options(star PRIVATE "LINKER:--undefined=g_ps2RecompiledFunctionTable")
+    target_sources(star PRIVATE "${CMAKE_SOURCE_DIR}/switch/star_switch.cpp")
+    target_link_options(star PRIVATE "LINKER:--wrap=__syscall_thread_create")
+    target_link_libraries(star PRIVATE nx m)
+    # STAR.nro next to the executable (build-switch/bin): the homebrew menu's name, author and version.
+    add_custom_command(TARGET star POST_BUILD
+        COMMAND "${DEVKITPRO}/tools/bin/nacptool" --create "STAR: Shadow Tower Abyss" "STAR" "0.9.4" "${CMAKE_BINARY_DIR}/bin/STAR.nacp"
+        COMMAND "${DEVKITPRO}/tools/bin/elf2nro" "$<TARGET_FILE:star>" "${CMAKE_BINARY_DIR}/bin/STAR.nro" "--nacp=${CMAKE_BINARY_DIR}/bin/STAR.nacp"
+        BYPRODUCTS "${CMAKE_BINARY_DIR}/bin/STAR.nacp" "${CMAKE_BINARY_DIR}/bin/STAR.nro"
+        COMMENT "STAR.nro"
+        VERBATIM)
 endif()
 
 # VU1 microcode compiled ahead of time (tools/build.py vu: the uploads captured with PS2X_VU1_CAPTURE and found in the
