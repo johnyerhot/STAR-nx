@@ -1667,8 +1667,11 @@ namespace
             uint32_t lower, upper;
             std::memcpy(&lower, code.data() + pc, 4u);
             std::memcpy(&upper, code.data() + pc + 4u, 4u);
+            // Only a reader of the sticky bits (status bits 6-11) needs them accumulated: FSEQ compares all 12 bits,
+            // FSAND/FSOR only the ones in their mask (the game's FSAND 0x001 tests Z alone). FSSET writes, not reads.
             const uint32_t opHi = (lower >> 25) & 0x7Fu;
-            if (!(upper & 0x80000000u) && opHi >= 0x14u && opHi <= 0x17u)
+            const uint32_t imm12 = ((lower >> 10) & 0x800u) | (lower & 0x7FFu);
+            if (!(upper & 0x80000000u) && (opHi == 0x14u || ((opHi == 0x16u || opHi == 0x17u) && (imm12 & 0xFC0u) != 0u)))
                 readsStatus = true;
         }
         emitter.noSticky = emitter.fastFmac && !readsStatus && !gSticky;

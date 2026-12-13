@@ -223,8 +223,10 @@ namespace
             std::memcpy(&upper, vuCode + index * 8u + 4u, 4u);
             if (lower != 0u || upper != 0u)
                 ++codePairs;
+            // A sticky-bit reader, the same test as vu1_recomp's noSticky: FSEQ, or FSAND/FSOR masking bits 6-11.
             const uint32_t opHi = (lower >> 25) & 0x7Fu;
-            if (!(upper & 0x80000000u) && opHi >= 0x14u && opHi <= 0x17u)
+            const uint32_t imm12 = ((lower >> 10) & 0x800u) | (lower & 0x7FFu);
+            if (!(upper & 0x80000000u) && (opHi == 0x14u || ((opHi == 0x16u || opHi == 0x17u) && (imm12 & 0xFC0u) != 0u)))
                 readsStatus = true;
         }
         auto assembled = std::make_unique<Vu1AssembledTable>();
