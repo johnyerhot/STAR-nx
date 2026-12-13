@@ -485,7 +485,14 @@ namespace
         {
             e.generic = true;
             e.writesVf0 = true;
-            e.code = "genericLower(vu, ctx, cyc, " + hx(lower) + ", " + hx(upper) + "); syncAllNorm(vu, ctx);";
+            e.code = "genericLower(vu, ctx, cyc, " + hx(lower) + ", " + hx(upper) + ");";
+            // An EFU operation (special2 0x70-0x7F: ESADD... EEXP, WAITP) writes only P and the EFU pipeline, no VF
+            // register: the normalized copies stay valid. (The game's vertex loops run ESADD, ERLENG, ESQRT and ESIN
+            // here; renormalizing all 33 registers after each was the VU thread's hottest line on the Switch.)
+            const bool efu = opHi == 0x40u && (lower & 0x3Cu) == 0x3Cu &&
+                             ((((lower >> 6) & 0x1Fu) << 2) | (lower & 3u)) >= 0x70u;
+            if (!efu)
+                e.code += " syncAllNorm(vu, ctx);";
         };
         const auto viSet = [&](uint32_t reg, const std::string &value)
         {
