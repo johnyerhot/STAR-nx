@@ -93,7 +93,14 @@ namespace
 
     // Every thread there is besides the main one (the thread wrapper below), for starSwitchFastExit.
     Mutex g_threadsLock;
-    Handle g_threads[256];
+    // (copies: a joined thread's Thread is freed; its handle and stack mapping are gone then, and the calls below fail)
+    struct ThreadRecord
+    {
+        Handle handle;
+        void *stackMem;
+        void *stackMirror;
+    };
+    ThreadRecord g_threads[256];
     int g_threadCount = 0;
 
     void sleepSeconds(int s) { svcSleepThread(static_cast<int64_t>(s) * 1'000'000'000LL); }
@@ -222,8 +229,8 @@ void starSwitchWindowUp(void)
 // homebrew loader. An ordinary exit destroys the globals while the runtime's threads (VU1, GS, IOP, audio, vblank)
 // still run, and the loader runs the next .nro in this same process with them: the system closed the software at
 // the end of every bench run. Here the profiler's sampler stops (it would let paused threads go), every other thread
-// is paused for good, and libnx's exit runs without the destructors. The paused threads' kernel objects stay until
-// the loader is quit: a few per run.
+// is paused for good, their stacks unmapped, and libnx's exit runs without the destructors (raylib_nx.cpp closes the
+// audio thread first). The paused threads' kernel objects stay until the loader is quit: a few per run.
 extern "C" void __libnx_exit(int rc) __attribute__((noreturn));
 void starSwitchFastExit(void)
 {
@@ -232,8 +239,22 @@ void starSwitchFastExit(void)
     const Handle self = threadGetCurHandle();
     mutexLock(&g_threadsLock);
     for (int i = 0; i < g_threadCount; ++i)
-        if (g_threads[i] != self)
-            svcSetThreadActivity(g_threads[i], ThreadActivity_Paused);
+        if (g_threads[i].handle != self)
+            svcSetThreadActivity(g_threads[i].handle, ThreadActivity_Paused);
+    // Each libnx thread's stack is heap memory mapped to a second address, and the mapping locks those heap pages.
+    // The loader gets the same heap back and loads the next .nro into it: with the stacks still mapped, the system
+    // closed the software at the end of the run. The paused threads never run again, so their stacks go.
+    for (int i = 0; i < g_threadCount; ++i)
+    {
+        const ThreadRecord &t = g_threads[i];
+        if (t.handle == self || !t.stackMirror)
+            continue;
+        MemoryInfo info{};
+        u32 page = 0;
+        if (R_SUCCEEDED(svcQueryMemory(&info, &page, reinterpret_cast<u64>(t.stackMirror))) &&
+            info.addr == reinterpret_cast<u64>(t.stackMirror))
+            svcUnmapMemory(t.stackMirror, t.stackMem, info.size);
+    }
     __libnx_exit(0);
 }
 
@@ -265,11 +286,11 @@ int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(vo
     const int result = __real___syscall_thread_create(thread, func, arg, stack_addr, stack_size);
     if (result == 0 && thread && *thread)
     {
-        const Handle handle = reinterpret_cast<Thread *>(*thread)->handle; // (libnx: Thread is __pthread_t's first member)
-        starProfRegisterThread(handle);
+        Thread *t = reinterpret_cast<Thread *>(*thread); // (libnx: Thread is __pthread_t's first member)
+        starProfRegisterThread(t->handle);
         mutexLock(&g_threadsLock);
         if (g_threadCount < 256)
-            g_threads[g_threadCount++] = handle;
+            g_threads[g_threadCount++] = {t->handle, t->stack_mem, t->stack_mirror};
         mutexUnlock(&g_threadsLock);
     }
     return result;

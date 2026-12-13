@@ -206,7 +206,11 @@ void CloseWindow(void) { g_windowReady = false; }
 bool WindowShouldClose(void)
 {
     if (g_closeRequested && g_fastExit && starSwitchFastExit)
-        starSwitchFastExit(); // (the main thread: a bench run ends here, straight back to the loader)
+    {
+        CloseAudioDevice(); // (a libnx thread, not a pthread: starSwitchFastExit cannot stop it, and it would go on
+                            // calling into this program after the loader has replaced it)
+        starSwitchFastExit();
+    } // (the main thread: a bench run ends here, straight back to the loader)
     if (!appletMainLoop())
         g_closeRequested = true;
     return g_closeRequested;
