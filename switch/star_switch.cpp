@@ -195,6 +195,11 @@ void userAppInit(void)
 {
     socketInitializeDefault();
     appletSetAutoSleepDisabled(true); // (no idle sleep in play or in a remote bench: sleep ends the run)
+    // The GPU driver (libnx nv) for the whole run: Vulkan starts and stops more than once while the GS opens, and when
+    // the last user stopped it, nv freed its 8 MB transfer memory while the GPU service still held it (the kernel's
+    // view of the block: heap, borrowed, no access); the next start's malloc handed out the same block and faulted.
+    // One reference held from here keeps that block lent out once, for good.
+    nvInitialize();
     std::error_code error;
     fs::create_directories(kFolder, error);
     chdir(kFolder);

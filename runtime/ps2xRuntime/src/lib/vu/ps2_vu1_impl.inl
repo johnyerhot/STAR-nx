@@ -2832,6 +2832,55 @@ struct VU1InterpreterAccess
         return _mm_load_ps(reinterpret_cast<const float *>(kDestMaskBits[dest]));
     }
 
+    // Sign-bit tests on four lanes (what _mm_movemask_ps feeds below). On ARM64 (the Switch, through sse2neon) a
+    // movemask is a shift, a shift by a loaded vector and an add across, then a move to a core register: the tests
+    // here use one reduction instead (umaxv/uminv) and give the same answers.
+    // signAnyIn: (movemask(v) & lanes of dest) != 0; signAllIn: == all lanes of dest; signBitsRev: kRev4[movemask(v)].
+    static VU1_FORCE_INLINE bool signAnyIn(__m128 v, uint32_t dest)
+    {
+#if defined(__aarch64__)
+        uint32x4_t bits = vreinterpretq_u32_f32(v);
+        if (dest != 0xFu)
+            bits = vandq_u32(bits, vreinterpretq_u32_f32(destMask(dest)));
+        return (vmaxvq_u32(bits) >> 31) != 0u;
+#else
+        return (static_cast<uint32_t>(_mm_movemask_ps(v)) & kRev4[dest]) != 0u;
+#endif
+    }
+
+    static VU1_FORCE_INLINE bool signAllIn(__m128 v, uint32_t dest)
+    {
+#if defined(__aarch64__)
+        uint32x4_t bits = vreinterpretq_u32_f32(v);
+        if (dest != 0xFu)
+            bits = vornq_u32(bits, vreinterpretq_u32_f32(destMask(dest)));
+        return (vminvq_u32(bits) >> 31) != 0u;
+#else
+        return (static_cast<uint32_t>(_mm_movemask_ps(v)) & kRev4[dest]) == kRev4[dest];
+#endif
+    }
+
+    static VU1_FORCE_INLINE uint32_t signBitsRev(__m128 v)
+    {
+#if defined(__aarch64__)
+        const uint32x4_t weights = {8u, 4u, 2u, 1u};
+        return vaddvq_u32(vandq_u32(vshrq_n_u32(vreinterpretq_u32_f32(v), 31), weights));
+#else
+        return kRev4[_mm_movemask_ps(v)];
+#endif
+    }
+
+    // _mm_blendv_ps for a mask whose lanes are all ones or all zeros (a compare's result): on ARM64 without the shift
+    // sse2neon adds to make one from the sign bits.
+    static VU1_FORCE_INLINE __m128 blendFull(__m128 a, __m128 b, __m128 mask)
+    {
+#if defined(__aarch64__)
+        return vbslq_f32(vreinterpretq_u32_f32(mask), b, a);
+#else
+        return _mm_blendv_ps(a, b, mask);
+#endif
+    }
+
     static VU1_FORCE_INLINE __m128 blendDest(__m128 old, __m128 value, uint32_t dest)
     {
         if (dest == 0xFu)
@@ -2869,8 +2918,8 @@ struct VU1InterpreterAccess
         const __m128 sign = _mm_castsi128_ps(_mm_and_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u))));
         const __m128 zero = _mm_castsi128_ps(_mm_cmpeq_epi32(exponent, _mm_setzero_si128()));
         const __m128 huge = _mm_castsi128_ps(_mm_cmpeq_epi32(exponent, _mm_set1_epi32(0x7F800000)));
-        const __m128 result = _mm_blendv_ps(value, sign, zero);
-        return _mm_blendv_ps(result, _mm_or_ps(sign, _mm_castsi128_ps(_mm_set1_epi32(0x7F7FFFFF))), huge);
+        const __m128 result = blendFull(value, sign, zero);
+        return blendFull(result, _mm_or_ps(sign, _mm_castsi128_ps(_mm_set1_epi32(0x7F7FFFFF))), huge);
     }
 
     static VU1_FORCE_INLINE __m128 vfN(VU1Interpreter &vu, uint32_t reg)
@@ -3474,9 +3523,7 @@ struct VU1InterpreterAccess
             else
                 safe = _mm_or_ps(safe, _mm_and_ps(resultZero, productZero));
         }
-        const uint32_t destLanes = kRev4[dest];
-        return {s, t, result, product, resultZero, productZero,
-                (static_cast<uint32_t>(_mm_movemask_ps(safe)) & destLanes) == destLanes};
+        return {s, t, result, product, resultZero, productZero, signAllIn(safe, dest)};
     }
 
     template <FK K>
@@ -3489,14 +3536,13 @@ struct VU1InterpreterAccess
             return fmacExact<K>(vu, ctx, cycle, dest, c.s, c.t, a, c.result, normalized, flags);
         if (dest != 0u)
         {
-            const uint32_t destLanes = kRev4[dest];
-            const uint32_t sign = kRev4[_mm_movemask_ps(c.result)] & dest;
-            const uint32_t zeroBits = kRev4[_mm_movemask_ps(c.resultZero)] & dest;
+            const uint32_t sign = signBitsRev(c.result) & dest;
+            const uint32_t zeroBits = signBitsRev(c.resultZero) & dest;
             uint32_t extra = 0u;
             if constexpr (productSum)
             {
-                extra = (static_cast<uint32_t>(_mm_movemask_ps(c.product)) & destLanes) != 0u ? 2u : 0u;
-                if ((static_cast<uint32_t>(_mm_movemask_ps(c.productZero)) & destLanes) != 0u)
+                extra = signAnyIn(c.product, dest) ? 2u : 0u;
+                if (signAnyIn(c.productZero, dest))
                     extra |= 1u;
             }
             flags.mac = zeroBits | (sign << 4);
@@ -3633,7 +3679,7 @@ struct VU1InterpreterAccess
 
     static VU1_FORCE_INLINE uint32_t stickyOf(__m128 accZero, __m128 accSign)
     {
-        return (_mm_movemask_ps(accZero) != 0 ? 1u : 0u) | (_mm_movemask_ps(accSign) != 0 ? 2u : 0u);
+        return (signAnyIn(accZero, 0xFu) ? 1u : 0u) | (signAnyIn(accSign, 0xFu) ? 2u : 0u);
     }
 
     template <uint32_t Shift>
