@@ -76,6 +76,9 @@ namespace
     //   (fmacFastImpl's comment). The Switch's VU thread spent most of its FMAC time in fmacV's checks.
     //   VU1_RECOMP_LIVE_FASTV=0: fmacV, as before.
     const bool gLiveFastV = [] { const char *v = std::getenv("VU1_RECOMP_LIVE_FASTV"); return !(v && *v == '0'); }();
+    // - gLoopRegs: a segment that loops to itself keeps its registers in locals across passes and writes them back only
+    //   when the loop is left (Emitter::segment). VU1_RECOMP_LOOP_REGS=0: write-back on every pass, as before.
+    const bool gLoopRegs = [] { const char *v = std::getenv("VU1_RECOMP_LOOP_REGS"); return !(v && *v == '0'); }();
     const bool gAllReady = [] { const char *v = std::getenv("VU1_RECOMP_ALL_READY"); return v && *v == '1'; }();
     constexpr uint64_t kVu0ExactTag = 0x5655304558414354ull; // "VU0EXACT"; same constant in ps2_vu1_core.cpp
     constexpr uint32_t kSegmentJoinLimit = 24u;
@@ -829,6 +832,7 @@ namespace
         // VU1_RECOMP_NO_SELF_LOOPS=1: re-enter self-looping segments through their label as before.
         bool disableSelfLoops = [] { const char *v = std::getenv("VU1_RECOMP_NO_SELF_LOOPS"); return v && *v == '1'; }();
         uint32_t selfLoops = 0u;
+        uint32_t keptLoops = 0u;
         uint32_t unobservedFmacs = 0u;
 
         bool inBlock(uint32_t pc) const
@@ -1444,6 +1448,52 @@ namespace
             const std::string selfJump = "goto " + segLabel(start * 8u) + ";";
             std::string loopTail = tail;
             const size_t selfAt = disableSelfLoops ? std::string::npos : loopTail.find(selfJump);
+            std::string writeBack;
+            for (const uint32_t reg : view.vfWritten)
+            {
+                if (!view.vfRawStored.count(reg))
+                    writeBack += "        _mm_storeu_ps(" + memRaw(reg) + ", " + (view.vfClean.count(reg) ? "vn" : "vr") + num(reg) + ");";
+                writeBack += " _mm_store_ps(ctx.norm[" + num(reg) + "], vn" + num(reg) + ");\n";
+            }
+            for (const uint32_t reg : view.viWritten)
+                writeBack += "        vu.m_state.vi[" + num(reg) + "] = vi" + num(reg) + ";\n";
+            // Registers kept across passes (gLoopRegs): the loop's back edge skips the write-back; it runs where control
+            // leaves the loop (each other jump of the tail, and the entry checks' fallback). Only for a body that never
+            // reads a register it writes back from memory (that read would see the previous pass's stale copy) and has
+            // no generic instruction (those read and write the VU state in memory), and a tail that always jumps.
+            bool keepRegs = gLoopRegs && selfAt != std::string::npos && !writeBack.empty() &&
+                            code.find("generic") == std::string::npos && code.find("syncAllNorm") == std::string::npos &&
+                            code.find("readBranchVi") == std::string::npos;
+            if (keepRegs)
+            {
+                for (const uint32_t reg : view.vfWritten)
+                    if (!view.vfRawStored.count(reg) &&
+                        (code.find(memRaw(reg) + ")") != std::string::npos || code.find(memRaw(reg) + "[") != std::string::npos))
+                        keepRegs = false;
+                for (const uint32_t reg : view.viWritten)
+                    if (code.find("vu.m_state.vi[" + num(reg) + "]") != std::string::npos)
+                        keepRegs = false;
+                size_t last = loopTail.find_last_not_of(" \n");
+                const size_t lineStart = last == std::string::npos ? 0u : loopTail.rfind('\n', last);
+                const std::string lastLine = loopTail.substr(lineStart == std::string::npos ? 0u : lineStart + 1u);
+                if (lastLine.find("goto ") == std::string::npos && lastLine.find("return") == std::string::npos)
+                    keepRegs = false;
+            }
+            // "goto X;" -> "{ <write-back> goto X; }"
+            const auto withWriteBack = [&](std::string text, const std::string &except)
+            {
+                std::string result;
+                size_t at = 0u;
+                for (size_t found; (found = text.find("goto ", at)) != std::string::npos;)
+                {
+                    const size_t semi = text.find(';', found);
+                    const std::string jump = text.substr(found, semi + 1u - found);
+                    result += text.substr(at, found - at);
+                    result += jump == except ? jump : "{\n" + writeBack + "        " + jump + " }";
+                    at = semi + 1u;
+                }
+                return result + text.substr(at);
+            };
             if (selfAt != std::string::npos)
             {
                 const std::string body = "segb_" + hexPcId(start);
@@ -1457,19 +1507,22 @@ namespace
                 }
                 if (!k.collapsed.empty())
                     refresh += "        fAccZ = _mm_setzero_ps(); fAccS = _mm_setzero_ps(); fAccScalar = 0u;\n";
-                loopTail.replace(selfAt, selfJump.size(), "{\n" + checks + refresh + "        goto " + body + ";\n        }");
+                if (keepRegs)
+                {
+                    const std::string back = "goto segl_" + hexPcId(start) + ";";
+                    loopTail.replace(selfAt, selfJump.size(), back);
+                    loopTail = withWriteBack(loopTail, back);
+                    loopTail += "segl_" + hexPcId(start) + ":\n" + withWriteBack(checks, "") + refresh + "        goto " + body + ";\n";
+                    ++keptLoops;
+                }
+                else
+                    loopTail.replace(selfAt, selfJump.size(), "{\n" + checks + refresh + "        goto " + body + ";\n        }");
                 out += body + ":\n";
                 ++selfLoops;
             }
             out += code;
-            for (const uint32_t reg : view.vfWritten)
-            {
-                if (!view.vfRawStored.count(reg))
-                    out += "        _mm_storeu_ps(" + memRaw(reg) + ", " + (view.vfClean.count(reg) ? "vn" : "vr") + num(reg) + ");";
-                out += " _mm_store_ps(ctx.norm[" + num(reg) + "], vn" + num(reg) + ");\n";
-            }
-            for (const uint32_t reg : view.viWritten)
-                out += "        vu.m_state.vi[" + num(reg) + "] = vi" + num(reg) + ";\n";
+            if (!keepRegs)
+                out += writeBack;
             out += readyStores(k);
             out += loopTail;
             out += "    }\n";
@@ -1883,10 +1936,12 @@ namespace
             for (uint32_t index = start; index < end; ++index)
                 body += emitter.emitPair(index);
             emitter.selfLoops = 0u;
+            emitter.keptLoops = 0u;
             for (const uint32_t segment : emitter.segs)
                 body += emitter.emitSegment(segment);
             stats["known segments"] += static_cast<uint32_t>(emitter.segs.size());
             stats["self-looping segments"] += emitter.selfLoops;
+            stats["self loops keeping registers"] += emitter.keptLoops;
             stats["segment FMACs no reader sees"] += emitter.unobservedFmacs;
             emitter.unobservedFmacs = 0u;
             std::ostringstream out;
