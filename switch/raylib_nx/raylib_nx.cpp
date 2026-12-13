@@ -25,7 +25,7 @@ namespace
     constexpr int kScreenHeight = 720;
 
     bool g_windowReady = false;
-    bool g_closeRequested = false;
+    std::atomic<bool> g_closeRequested{false};
     uint64_t g_tickStart = 0;
     double g_lastFrame = 0.0;
     double g_frameTime = 1.0 / 60.0;
@@ -55,6 +55,7 @@ namespace
     bool g_minusCombo = false;     // a combination was used while Minus is held: its release is no Pause
     uint64_t g_pauseUntil = 0;     // the P key is down until this tick
     bool g_pausePressed = false, g_saveStatePressed = false, g_loadStatePressed = false; // taken by IsKeyPressed
+    std::atomic<bool> g_benchWalk{false}; // star_switch.cpp's bench: the left stick forward 2 s, back 2 s
 
     void padPoll()
     {
@@ -77,6 +78,8 @@ namespace
         const uint64_t down = raw & ~g_rawBefore;
         g_sticks[0] = padGetStickPos(&g_pad, 0);
         g_sticks[1] = padGetStickPos(&g_pad, 1);
+        if (g_benchWalk.load(std::memory_order_relaxed))
+            g_sticks[0] = HidAnalogStickState{0, (armTicksToNs(now) / 2'000'000'000ull) % 2 ? -JOYSTICK_MAX : JOYSTICK_MAX};
         uint64_t game = raw & ~static_cast<uint64_t>(HidNpadButton_Minus);
         if (raw & HidNpadButton_Minus)
         {
@@ -177,6 +180,10 @@ namespace
 } // namespace
 
 extern "C" {
+
+// ---------------------------------------------------------------- remote test runs (switch/star_switch.cpp)
+void raylibNxRequestClose(void) { g_closeRequested = true; }
+void raylibNxBenchWalk(bool walk) { g_benchWalk.store(walk); }
 
 // ---------------------------------------------------------------- window
 void InitWindow(int, int, const char *)

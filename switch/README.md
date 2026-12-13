@@ -33,6 +33,22 @@ motion off) and `netlog.txt`. Put the disc image (`.chd` or `.iso`) in the same 
 - `PS2X_GS_RENDERER=null` (switch/star_switch.cpp): nothing is drawn yet. The screen stays black while the game runs;
   the log shows it running (`[threads]`, the frame pacing).
 
+## Remote test runs
+
+`star-loader.nro` (build target `star-loader`) runs STAR builds sent over the network, one after another:
+
+1. On the Switch: `switch/star-loader.nro` on the SD card, started from the homebrew menu in full-RAM mode (hold R on
+   a game), sys-clk as wanted. It shows its address and waits on port 28771.
+2. Here: `python3 -I switch/bench.py <Switch address> --nro build-switch/bin/STAR.nro --bench 60 --walk`
+   sends the build and its `prof_syms.txt`; STAR loads the quick save state 20 s after the start, settles 8 s, measures
+   60 s (walking forward and back with `--walk`), reports and closes, and the loader waits for the next one.
+   `--env NAME=VALUE` sets a runtime option for that run (e.g. `--env PS2X_INTC_SPIN_SKIP=0`). Without `--nro` the
+   STAR.nro already there runs.
+3. The script follows the run's network log (`netlog.txt`) and prints the speed over the measured seconds and the
+   profile of each busy thread.
+
+In play: tap Minus = Pause, Minus + L = save state, Minus + R = load state.
+
 ## Status
 
 - [x] Runtime, IOP and the raylib stand-in compile for the Switch

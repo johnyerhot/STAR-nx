@@ -84,10 +84,13 @@ namespace
         std::printf("[prof] %zu symbols\n", g_symbols.size());
     }
 
-    void report(double seconds)
+    void report(double seconds, const char *title = nullptr)
     {
         mutexLock(&g_lock);
-        std::printf("[prof] ---- %.0f s of samples ----\n", seconds);
+        if (title)
+            std::printf("[prof] ---- %s: %.0f s of samples ----\n", title, seconds);
+        else
+            std::printf("[prof] ---- %.0f s of samples ----\n", seconds);
         for (size_t t = 0; t < g_threads.size(); ++t)
         {
             ThreadStats &ts = g_threads[t];
@@ -125,10 +128,14 @@ namespace
         mutexUnlock(&g_lock);
     }
 
+    uint64_t g_windowStart = 0;
+    bool g_periodic = true; // the 20 s reports (off in a bench run: it asks for its own)
+
     void samplerMain(void *)
     {
         const Handle self = threadGetCurHandle();
-        uint64_t windowStart = armGetSystemTick();
+        uint64_t &windowStart = g_windowStart;
+        windowStart = armGetSystemTick();
         while (true)
         {
             svcSleepThread(2'000'000); // 2 ms
@@ -162,7 +169,7 @@ namespace
             }
             mutexUnlock(&g_lock);
             const double seconds = armTicksToNs(armGetSystemTick() - windowStart) / 1e9;
-            if (seconds >= 20.0)
+            if (g_periodic && seconds >= 20.0)
             {
                 report(seconds);
                 windowStart = armGetSystemTick();
@@ -182,13 +189,23 @@ void starProfRegisterThread(Handle handle)
     mutexUnlock(&g_lock);
 }
 
-void starProfStart()
+void starProfReport(const char *title)
+{
+    if (!g_enabled)
+        return;
+    report(armTicksToNs(armGetSystemTick() - g_windowStart) / 1e9, title);
+    g_windowStart = armGetSystemTick();
+}
+
+void starProfStart(bool force)
 {
     FILE *f = std::fopen("sdmc:/switch/STAR/profile.txt", "r");
-    if (!f)
+    if (!f && !force)
         return;
-    std::fclose(f);
+    if (f)
+        std::fclose(f);
     g_enabled = true;
+    g_periodic = !force;
     loadSymbols();
     std::printf("[prof] on: every thread sampled every 2 ms, a report every 20 s (image at %p)\n",
                 static_cast<void *>(&_start));

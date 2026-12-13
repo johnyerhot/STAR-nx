@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Remote test runs on the Switch (switch/README.md, "Remote test runs").
+
+Sends STAR.nro to star-loader.nro on the Switch, which starts it with the given arguments, then follows the run's
+network log (netlog.txt on the SD card points at a TCP listener that writes session-*.log files into --logs) and, for a
+--bench run, prints the speed over the measured seconds and the profile.
+
+  python3 -I switch/bench.py <switch-ip> --nro build-switch/bin/STAR.nro --bench 60 --walk
+  python3 -I switch/bench.py <switch-ip> --bench 60      (the STAR.nro already on the Switch)
+"""
+import argparse
+import os
+import re
+import socket
+import sys
+import time
+
+PORT = 28771
+
+
+def send(ip, nro, star_args):
+    data = open(nro, 'rb').read() if nro else b''
+    syms_path = os.path.join(os.path.dirname(nro), 'prof_syms.txt') if nro else None
+    syms = open(syms_path, 'rb').read() if syms_path and os.path.exists(syms_path) else b''
+    with socket.create_connection((ip, PORT), timeout=30) as s:
+        s.sendall(('STARRUN %d %d %s\n' % (len(data), len(syms), ' '.join(star_args))).encode())
+        s.sendall(data)
+        s.sendall(syms)
+        s.settimeout(60)
+        reply = s.recv(16)
+    if not reply.startswith(b'OK'):
+        sys.exit('the loader did not accept the build: %r' % reply)
+
+
+def newest_log(folder, after):
+    logs = [os.path.join(folder, f) for f in os.listdir(folder) if f.startswith('session-') and f.endswith('.log')]
+    logs = [f for f in logs if os.path.getmtime(f) >= after]
+    return max(logs, key=os.path.getmtime) if logs else None
+
+
+def summary(text):
+    lines = text.splitlines()
+    try:
+        start = next(i for i, l in enumerate(lines) if l.startswith('[bench] measuring start'))
+        end = next(i for i, l in enumerate(lines) if l.startswith('[bench] measuring end'))
+    except StopIteration:
+        return 'no measured window in the log'
+    fields = slept = windows = 0
+    for l in lines[start:end]:
+        m = re.search(r'\[vblank-stats\] t=([\d.]+) fields=(\d+) .* slept (\d+) ms', l)
+        if m:
+            fields += int(m.group(2))
+            slept += int(m.group(3))
+            windows += 1
+    out = []
+    if windows:
+        secs = windows * 2.0
+        out.append('speed: %.1f fields/s of 59.94 = %.0f%% (%d windows); EE slept %.0f ms/s' %
+                   (fields / secs, 100 * fields / secs / 59.94, windows, slept / secs))
+    prof, on = [], False
+    for l in lines[end:]:
+        if l.startswith('[prof] ---- bench'):
+            on = True
+        elif on and l.startswith('[prof]'):
+            prof.append(l)
+        elif on and l.startswith('[bench] done'):
+            break
+    shown, per = [], 0
+    for l in prof:
+        if re.match(r'\[prof\] thread', l):
+            per = 0
+            shown.append(l)
+        elif per < 10:
+            shown.append(l[:200])
+            per += 1
+    return '\n'.join(out + shown)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('ip')
+    p.add_argument('--nro', help='send this STAR.nro (default: run the one on the Switch)')
+    p.add_argument('--bench', type=int, default=60)
+    p.add_argument('--load-at', type=int, default=20)
+    p.add_argument('--walk', action='store_true')
+    p.add_argument('--env', action='append', default=[], help='NAME=VALUE for the run (several allowed)')
+    p.add_argument('--logs', default=os.path.expanduser('netlogs'))
+    a = p.parse_args()
+    star_args = ['--bench', str(a.bench), '--load-at', str(a.load_at)] + (['--walk'] if a.walk else [])
+    for e in a.env:
+        star_args += ['--env', e]
+    sent = time.time()
+    send(a.ip, a.nro, star_args)
+    print('sent; waiting for the run (%d s)...' % (a.load_at + 8 + a.bench), flush=True)
+    deadline = sent + a.load_at + a.bench + 150
+    log = None
+    while time.time() < deadline:
+        time.sleep(3)
+        log = log or newest_log(a.logs, sent)
+        if log and '[bench] done' in open(log, errors='replace').read():
+            break
+    if not log:
+        sys.exit('no log arrived (is netlog.txt on the SD card, and the listener running?)')
+    print('log:', log)
+    print(summary(open(log, errors='replace').read()))
+
+
+if __name__ == '__main__':
+    main()

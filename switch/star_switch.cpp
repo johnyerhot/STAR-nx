@@ -27,13 +27,95 @@
 
 namespace fs = std::filesystem;
 
+#include "runtime/ps2_save_state.h"
+
+#include <thread>
+#include <vector>
+
 void starProfRegisterThread(Handle handle); // prof_switch.cpp
-void starProfStart();
+void starProfStart(bool force);
+void starProfReport(const char *title);
+extern "C" void raylibNxRequestClose(void);    // raylib_nx.cpp
+extern "C" void raylibNxBenchWalk(bool walk);
+
+extern "C" int __system_argc; // libnx: what main() gets
+extern "C" char **__system_argv;
 
 namespace
 {
     constexpr const char *kFolder = "sdmc:/switch/STAR";
     constexpr size_t kMinThreadStack = 16u * 1024u * 1024u;
+
+    // Remote test runs (star-loader.nro, switch/README.md): arguments for this file, taken out before main() sees them.
+    //   --bench <s>    load the quick save state, settle, measure <s> seconds, report, quit
+    //   --load-at <s>  when the state is loaded (default 20 s after the start: the title menu is up)
+    //   --walk         walk forward and back (left stick) while measuring
+    //   --return <nro> start that .nro when STAR ends (the loader)
+    //   --env N=V      an environment setting for this run (before the Switch defaults below, so it wins)
+    int g_benchSeconds = 0;
+    int g_benchLoadAt = 20;
+    bool g_benchWalk = false;
+    std::string g_returnTo;
+
+    void takeOwnArguments()
+    {
+        std::vector<char *> kept;
+        for (int i = 0; i < __system_argc; ++i)
+        {
+            const std::string arg = __system_argv[i] ? __system_argv[i] : "";
+            const bool hasValue = i + 1 < __system_argc;
+            if (arg == "--bench" && hasValue)
+                g_benchSeconds = std::atoi(__system_argv[++i]);
+            else if (arg == "--load-at" && hasValue)
+                g_benchLoadAt = std::atoi(__system_argv[++i]);
+            else if (arg == "--walk")
+                g_benchWalk = true;
+            else if (arg == "--return" && hasValue)
+                g_returnTo = __system_argv[++i];
+            else if (arg == "--env" && hasValue)
+            {
+                const std::string setting = __system_argv[++i];
+                if (const size_t eq = setting.find('='); eq != std::string::npos && eq > 0)
+                    setenv(setting.substr(0, eq).c_str(), setting.substr(eq + 1).c_str(), 1);
+            }
+            else
+                kept.push_back(__system_argv[i]);
+        }
+        const int before = __system_argc;
+        for (size_t i = 0; i < kept.size(); ++i)
+            __system_argv[i] = kept[i];
+        __system_argc = static_cast<int>(kept.size());
+        if (__system_argc < before)
+            __system_argv[__system_argc] = nullptr; // (a slot that held one of ours)
+    }
+
+    void sleepSeconds(int s) { svcSleepThread(static_cast<int64_t>(s) * 1'000'000'000LL); }
+
+    void benchMain()
+    {
+        std::printf("[bench] %d s, the state loaded at %d s, settling 8 s%s\n", g_benchSeconds, g_benchLoadAt,
+                    g_benchWalk ? ", walking" : "");
+        sleepSeconds(g_benchLoadAt);
+        std::printf("[bench] loading the quick save state\n");
+        ps2x::savestate::requestQuickLoad();
+        sleepSeconds(8);
+        starProfReport("settling (discarded)");
+        raylibNxBenchWalk(g_benchWalk);
+        std::printf("[bench] measuring start\n");
+        sleepSeconds(g_benchSeconds);
+        std::printf("[bench] measuring end\n");
+        raylibNxBenchWalk(false);
+        starProfReport("bench");
+        if (!g_returnTo.empty())
+            envSetNextLoad(g_returnTo.c_str(), g_returnTo.c_str());
+        std::printf("[bench] done: closing%s\n", g_returnTo.empty() ? "" : ", back to the loader");
+        std::fflush(nullptr);
+        raylibNxRequestClose();
+        sleepSeconds(20);
+        std::printf("[bench] the game did not close in 20 s: exit\n");
+        std::fflush(nullptr);
+        std::exit(0);
+    }
 
     void defaultEnv(const char *name, const char *value) { setenv(name, value, 0); }
 
@@ -100,8 +182,9 @@ void userAppInit(void)
     std::error_code error;
     fs::create_directories(kFolder, error);
     chdir(kFolder);
+    takeOwnArguments();
     startNetLog();
-    starProfStart();
+    starProfStart(g_benchSeconds > 0);
     starProfRegisterThread(envGetMainThreadHandle());
     findDiscImage();
     defaultEnv("PS2X_CD_WARM", "0");
@@ -112,6 +195,10 @@ void userAppInit(void)
     defaultEnv("PS2X_PACING_STATS", "1");
     std::printf("[switch] STAR on Horizon: folder %s, disc image %s\n", kFolder,
                 std::getenv("STAR_ISO") ? std::getenv("STAR_ISO") : "(none: put a .chd or .iso next to STAR.nro)");
+    if (g_benchSeconds > 0)
+        std::thread(benchMain).detach();
+    else if (!g_returnTo.empty())
+        envSetNextLoad(g_returnTo.c_str(), g_returnTo.c_str()); // (a plain run from the loader goes back to it too)
 }
 
 void userAppExit(void)
