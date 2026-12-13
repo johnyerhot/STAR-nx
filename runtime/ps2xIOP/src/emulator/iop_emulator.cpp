@@ -79,6 +79,33 @@ namespace ps2x::iop::detail
 
     }
 
+    // (step's settings, read once at start-up rather than through a guarded function-local static after every IOP
+    // instruction: on ARM64 each such read is an ordered load)
+    // PS2X_IOP_TRACE_PC=addr[,addr...] (hex): log a0-a3/ra/sp/cycle each time the IOP reaches one of these pcs.
+    const std::vector<uint32_t> kTracePcs = []
+    {
+        std::vector<uint32_t> pcs;
+        if (const char *list = std::getenv("PS2X_IOP_TRACE_PC"))
+        {
+            std::string text(list);
+            size_t start = 0;
+            while (start < text.size())
+            {
+                const size_t comma = text.find(',', start);
+                pcs.push_back(static_cast<uint32_t>(std::stoul(text.substr(start, comma - start), nullptr, 16)));
+                start = comma == std::string::npos ? text.size() : comma + 1;
+            }
+        }
+        return pcs;
+    }();
+    // PS2X_IOP_PC_HIST=<seconds>: sample the IOP pc every 64 instructions and print the 25 hottest pcs (with the
+    // current thread) every <seconds> of IOP time, to find busy loops.
+    const uint64_t kHistPeriod = []
+    {
+        const char *value = std::getenv("PS2X_IOP_PC_HIST");
+        return value ? static_cast<uint64_t>(std::strtod(value, nullptr) * 36864000.0) : 0ull;
+    }();
+
     class IopEmulator::Impl final : public IopGuestExecutor
     {
     public:
@@ -477,39 +504,15 @@ namespace ps2x::iop::detail
             if (checkInterrupt(cpu))
                 return true;
 
-            // PS2X_IOP_TRACE_PC=addr[,addr...] (hex): log a0-a3/ra/sp/cycle each time the IOP reaches one of these pcs.
-            static const std::vector<uint32_t> tracePcs = []
-            {
-                std::vector<uint32_t> pcs;
-                if (const char *list = std::getenv("PS2X_IOP_TRACE_PC"))
-                {
-                    std::string text(list);
-                    size_t start = 0;
-                    while (start < text.size())
-                    {
-                        const size_t comma = text.find(',', start);
-                        pcs.push_back(static_cast<uint32_t>(std::stoul(text.substr(start, comma - start), nullptr, 16)));
-                        start = comma == std::string::npos ? text.size() : comma + 1;
-                    }
-                }
-                return pcs;
-            }();
-            // PS2X_IOP_PC_HIST=<seconds>: sample the IOP pc every 64 instructions and print the 25 hottest pcs (with the
-            // current thread) every <seconds> of IOP time, to find busy loops.
-            static const uint64_t histPeriod = []
-            {
-                const char *value = std::getenv("PS2X_IOP_PC_HIST");
-                return value ? static_cast<uint64_t>(std::strtod(value, nullptr) * 36864000.0) : 0ull;
-            }();
-            if (histPeriod != 0u && (totalInstructions & 63u) == 0u)
+            if (kHistPeriod != 0u && (totalInstructions & 63u) == 0u)
             {
                 static std::unordered_map<uint64_t, uint32_t> hist;
-                static uint64_t nextReport = histPeriod;
+                static uint64_t nextReport = kHistPeriod;
                 const IopThread *current = kernel.currentThread();
                 ++hist[(static_cast<uint64_t>(current ? current->id : 0) << 32) | cpu.pc];
                 if (totalCycles >= nextReport)
                 {
-                    nextReport = totalCycles + histPeriod;
+                    nextReport = totalCycles + kHistPeriod;
                     std::vector<std::pair<uint32_t, uint64_t>> top;
                     uint64_t total = 0;
                     for (const auto &[key, count] : hist)
@@ -547,7 +550,7 @@ namespace ps2x::iop::detail
                 }
             }
 
-            if (!tracePcs.empty() && std::find(tracePcs.begin(), tracePcs.end(), cpu.pc) != tracePcs.end())
+            if (!kTracePcs.empty() && std::find(kTracePcs.begin(), kTracePcs.end(), cpu.pc) != kTracePcs.end())
             {
                 std::fprintf(stderr, "[iop-pc] %06x a0=%08x a1=%08x a2=%08x a3=%08x ra=%06x sp=%06x cycle=%llu\n", cpu.pc, cpu.gpr[4],
                              cpu.gpr[5], cpu.gpr[6], cpu.gpr[7], cpu.gpr[31], cpu.gpr[29], static_cast<unsigned long long>(totalCycles));
@@ -646,6 +649,8 @@ namespace ps2x::iop::detail
                 // Interrupt-context work waits while the thread holds CpuSuspendIntr (I_CTRL = 0), as on the real IOP:
                 // the CRI ADX driver's DMA callback edits the same chunk lists as its server thread inside such a
                 // section, and running it there lost a chunk and hung the story "Now Loading" (PROGRESS §34).
+                if (pendingDmaInterrupts.empty() && pendingGuestCallbacks.empty())
+                    continue; // (nothing to service: no I_CTRL read after every instruction)
                 if (!interruptsEnabled())
                     continue;
                 if (!servicingDmaInterrupts && !pendingDmaInterrupts.empty())
@@ -1133,20 +1138,28 @@ namespace ps2x::iop::detail
                 const char *value = std::getenv("PS2X_IOP_THREAD_LOG");
                 return value ? static_cast<uint64_t>(std::strtoull(value, nullptr, 10)) * 36864000ull : 0ull;
             }();
+            threadLogOn = period != 0u;
             if (period == 0u || totalCycles < nextThreadLog)
                 return;
             nextThreadLog = totalCycles + period;
             static const char *const kStates[] = {"dormant", "ready", "run", "sleep", "delay", "sema", "evflag", "susp", "dead"};
-            std::fprintf(stderr, "[iop-threads] cycle %llu\n", static_cast<unsigned long long>(totalCycles));
+            std::fprintf(stderr, "[iop-threads] cycle %llu (idle %llu since the last)\n", static_cast<unsigned long long>(totalCycles),
+                         static_cast<unsigned long long>(cyclesIdle));
+            cyclesIdle = 0u;
             kernel.forEachThread([&](const IopThread &t)
             {
                 const unsigned state = static_cast<unsigned>(t.state);
-                std::fprintf(stderr, "[iop-threads]   id=%d %-7s prio=%u pc=0x%06x entry=0x%06x wait=%d wake=%llu wakeups=%d\n", t.id,
+                std::fprintf(stderr, "[iop-threads]   id=%d %-7s prio=%u pc=0x%06x entry=0x%06x wait=%d wake=%llu wakeups=%d ran=%llu\n", t.id,
                              state < 9u ? kStates[state] : "?", t.priority, t.cpu.pc, t.entry, t.waitId,
-                             static_cast<unsigned long long>(t.wakeCycle), t.wakeupCount);
+                             static_cast<unsigned long long>(t.wakeCycle), t.wakeupCount,
+                             static_cast<unsigned long long>(cyclesUsed[t.id]));
+                cyclesUsed[t.id] = 0u;
             });
         }
         uint64_t nextThreadLog = 0u;
+        bool threadLogOn = false;
+        uint64_t cyclesIdle = 0u;
+        std::unordered_map<int, uint64_t> cyclesUsed; // IOP cycles each thread ran since the last [iop-threads] (ran=)
 
         // Log only (sweep L1): a thread that keeps interrupts off for 2 s of IOP time has stopped the whole IOP (no
         // interrupt, no other thread runs; e.g. CRI's SJ error halt after "E2004090212"). Before this nothing in the
@@ -1215,12 +1228,16 @@ namespace ps2x::iop::detail
                             nextWake = std::min(nextWake, pendingGuestCallbacks.begin()->first);
                         nextWake = timrman.nextEventCycle(nextWake);
                         nextWake = vblank.nextEventCycle(nextWake);
+                        const uint64_t idleFrom = totalCycles;
                         totalCycles = std::max(totalCycles + 1u, std::min(target, nextWake));
+                        cyclesIdle += totalCycles - idleFrom;
                         continue;
                     }
                     const uint64_t before = totalCycles;
                     runCpu(next->cpu, static_cast<uint32_t>(std::min<uint64_t>(kDefaultSlice, target - totalCycles)));
                     const int ranId = next->id;
+                    if (threadLogOn)
+                        cyclesUsed[ranId] += totalCycles - before;
                     kernel.endTimeslice(*next, kThreadReturnSentinel);
                     if (!interruptsEnabled())
                     {

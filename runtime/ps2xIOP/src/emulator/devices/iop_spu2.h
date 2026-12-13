@@ -123,6 +123,7 @@ namespace ps2x::iop::detail
         // the interrupt a one-shot music cue played its first buffer for ever).
         void checkIrq(uint32_t address) noexcept;
         bool m_irqPending = false;
+        bool m_voiceIrqArmed = true; // either core's IRQ enabled (ATTR bit 6), taken once per output sample
 
         void keyOn(uint32_t core, uint32_t voice);
         void keyOff(uint32_t core, uint32_t voice);

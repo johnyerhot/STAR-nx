@@ -560,6 +560,8 @@ namespace ps2x::iop::detail
                              g_statKeyOn, g_statAdma, g_statVoiceNonZero, g_statNonZero, g_statReverbNonZero, ramNonZero);
                 g_statKeyOn = g_statAdma = g_statNonZero = g_statVoiceNonZero = g_statReverbNonZero = 0u;
             }
+            // (the voices' address steps check the IRQ address only when a core has its IRQ on: 48 voices, every sample)
+            m_voiceIrqArmed = ((reg(0x19Au) | reg(kCoreStride + 0x19Au)) & 0x40u) != 0u;
             const auto core0 = mixCore(0u, {});
             const auto output = mixCore(1u, core0);
             if (output[0] != 0 || output[1] != 0)
@@ -995,9 +997,11 @@ namespace ps2x::iop::detail
             if ((voice.loopFlags & kLoopStart) && !voice.manualLoop)
                 voice.loopStartA = block;
             voice.sampleIndex = 0u;
-            checkIrq(block);
+            if (m_voiceIrqArmed)
+                checkIrq(block);
             voice.nextA = (block + 1u) & kAddressMask;
-            checkIrq(voice.nextA);
+            if (m_voiceIrqArmed)
+                checkIrq(voice.nextA);
         }
         if (voice.phase != kPhaseOff)
         {
@@ -1016,7 +1020,8 @@ namespace ps2x::iop::detail
         voice.nextA = (voice.nextA + 1u) & kAddressMask;
         if ((voice.nextA & 7u) != 0u)
         {
-            checkIrq(voice.nextA);
+            if (m_voiceIrqArmed)
+                checkIrq(voice.nextA);
             return;
         }
         if (voice.loopFlags & kLoopEnd)
