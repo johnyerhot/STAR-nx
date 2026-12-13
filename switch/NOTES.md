@@ -61,19 +61,17 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | VU1 self loops keep registers across passes (`VU1_RECOMP_LOOP_REGS`, default on) | d12050c | VU1 −5.5% → 29.5 fps |
 | EE checkpoints reuse their event deque | c111e5d | small |
 | Sticky status only for images that read bits 6-11 (FSAND 0x001 does not) | 228f7b7 | stock 23.3 → 25.7 fps |
-| MADD saturation check with `signAnyIn` instead of movemask | see git log | stock 25.7 → 26.4 fps |
+| MADD saturation check with `signAnyIn` instead of movemask | 5cb4b42 | stock 25.7 → 26.4 fps |
+| No saturation check before a MADD's sum on ARM64 (select on the product after it) | 72ecff8 | stock 26.4 → 27.3 fps |
+| No frame_double scene walk while smooth motion is off (~8% of the VU thread) | see git log | stock 27.3 → 27.8 fps |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Tried, no gain
 
-- MADD saturation check (Dec 13, stock clock, 26.4 fps with the branch): removing it (experiment only) gave 27.4 fps,
-  VU 527 vs 574 samples per frame. Branch-free replacements gave nothing: a fused multiply-add in saturated lanes
-  (26.3; it lengthens the accumulator chain) and a select of +-FLT_MAX by the product's sign (26.4). The build uses
-  -ffp-contract=off (no fusing), so the cost is the ~5 extra instructions per MADD, branch or select. **Next try:**
-  under round toward zero a saturated product already is +-FLT_MAX, so `vbslq_f32(vcageq_f32(product, FLT_MAX),
-  product (Msub: -product), a +- product)`: 2-3 instructions, same results as the sign select.
+- MADD saturation check: a fused multiply-add in saturated lanes (lengthens the accumulator chain) and a select built
+  from the product's sign bit gave nothing; the select on the product itself (72ecff8) did. Same-build noise ~0.1 fps.
 - Core placement `STAR_CORES=GameThread=0,GIFThread=0,VUThread=1,GSThread=2,IOPThread=2` (stock): 26.4 → 23.9 fps,
   GIF busy doubled. The default placement stays.
 - `-O3` on VU1 code; a shorter IOP idle spin; `PS2X_MTVU_VBLANK_WAIT=0`.
@@ -91,7 +89,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Next steps
 
-1. **Stock clock is VU1-bound (26.4 fps now; seg_1C80 of one program was 28% of VU1, see the Dec 13 profile):** the critical path is EE → VU1 (EE waits in `asyncvif::sync`). Optimize
+1. **Stock clock is VU1-bound (27.8 fps now, 2026-12-13; seg_1C80 of one program was 28% of VU1, see the Dec 13 profile):** the critical path is EE → VU1 (EE waits in `asyncvif::sync`). Optimize
    the three hot VU1 programs first; ~25–30% off the VU1 path is needed for 30 fps at 1020 MHz.
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
