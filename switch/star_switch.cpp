@@ -219,6 +219,16 @@ void userAppExit(void)
 }
 
 struct __pthread_t;
+
+// libnx has no thread detach (newlib.c: "Unsupported"), so pthread_detach fails and std::thread::detach() throws:
+// std::terminate, and the system closes the software (the first remote bench runs; the runtime detaches threads too:
+// the vblank thread, the disc image reader, the pnach loader). Detached means only that nobody joins the thread; its
+// stack and handle stay until the program ends, which for the few long-lived threads STAR detaches costs nothing.
+int __syscall_thread_detach(struct __pthread_t *)
+{
+    return 0;
+}
+
 int __real___syscall_thread_create(struct __pthread_t **thread, void *(*func)(void *), void *arg, void *stack_addr,
                                    size_t stack_size);
 int __wrap___syscall_thread_create(struct __pthread_t **thread, void *(*func)(void *), void *arg, void *stack_addr,
