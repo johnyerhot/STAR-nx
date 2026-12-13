@@ -915,7 +915,8 @@ namespace ps2x::iop::detail
             voice.phase = kPhaseRelease;
     }
 
-    int32_t IopSpu2::runVoice(uint32_t core, uint32_t index)
+    // (runVoice and stepAddress inlined: 48 voices each output sample, 2.3 million calls a second each)
+    inline __attribute__((always_inline)) int32_t IopSpu2::runVoice(uint32_t core, uint32_t index)
     {
         Voice &voice = m_voices[core][index];
         const uint32_t params = core * kCoreStride + index * 0x10u;
@@ -985,7 +986,7 @@ namespace ps2x::iop::detail
         }
     }
 
-    void IopSpu2::stepAddress(uint32_t core, uint32_t index)
+    inline __attribute__((always_inline)) void IopSpu2::stepAddress(uint32_t core, uint32_t index)
     {
         Voice &voice = m_voices[core][index];
         if (voice.sampleIndex >= kSamplesPerBlock)
