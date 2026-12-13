@@ -70,6 +70,12 @@ namespace
     // - gObservable: segment FMACs whose MAC record no flag reader can see (compileUnit's observability analysis) use
     //   fmacFastN and push no record, in images without a status reader. VU1_RECOMP_OBSERVABLE=0: off.
     const bool gObservable = [] { const char *v = std::getenv("VU1_RECOMP_OBSERVABLE"); return !(v && *v == '0'); }();
+    // - gLiveFastV: folded FMACs of flag-live segments in images WITH a status reader use fmacFastV (the plain
+    //   operation, the sticky zero/sign bits accumulated as fmacV does) instead of fmacV (range checks and the exact
+    //   fallback). What differs: the sticky overflow/underflow bits, and a MADD/MSUB that cancels to a tiny result
+    //   (fmacFastImpl's comment). The Switch's VU thread spent most of its FMAC time in fmacV's checks.
+    //   VU1_RECOMP_LIVE_FASTV=0: fmacV, as before.
+    const bool gLiveFastV = [] { const char *v = std::getenv("VU1_RECOMP_LIVE_FASTV"); return !(v && *v == '0'); }();
     const bool gAllReady = [] { const char *v = std::getenv("VU1_RECOMP_ALL_READY"); return v && *v == '1'; }();
     constexpr uint64_t kVu0ExactTag = 0x5655304558414354ull; // "VU0EXACT"; same constant in ps2_vu1_core.cpp
     constexpr uint32_t kSegmentJoinLimit = 24u;
@@ -1138,7 +1144,7 @@ namespace
                     if (fastFmac && noSticky && (known->flagsDead || gLiveFast))
                         fmacValue = "fmacFastN" + up.fmacCall + ")";
                     else
-                        fmacValue = std::string(known->flagsDead && fastFmac ? "fmacFastV" : "fmacV") + up.fmacCall +
+                        fmacValue = std::string((known->flagsDead || gLiveFastV) && fastFmac ? "fmacFastV" : "fmacV") + up.fmacCall +
                                     ", fAccZ, fAccS, fAccScalar)";
                 }
             }
