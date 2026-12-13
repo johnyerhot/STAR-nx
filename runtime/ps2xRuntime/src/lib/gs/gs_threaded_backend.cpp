@@ -161,7 +161,12 @@ GSThreadedBackend::~GSThreadedBackend()
 class GSNullBackend final : public GSRasterBackend
 {
 public:
-    void Initialize(uint8_t *, uint32_t) override {}
+    // The GS memory it is given is kept for save states (SnapshotVram), though nothing draws into it.
+    void Initialize(uint8_t *vram, uint32_t vramSize) override
+    {
+        m_vram = vram;
+        m_vramSize = vramSize;
+    }
     void Reset() override {}
     void Submit(const GSPrimitiveBatch &) override {}
     void LoadClut(const GSTex0Reg &, const GSTexClutReg &) override {}
@@ -179,10 +184,20 @@ public:
     }
     uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { return 0u; }
     void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {}
-    void SnapshotVram(std::vector<uint8_t> &out) const override { out.clear(); }
+    void SnapshotVram(std::vector<uint8_t> &out) const override
+    {
+        if (m_vram)
+            out.assign(m_vram, m_vram + m_vramSize);
+        else
+            out.clear();
+    }
     GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
     bool WantsRawGif() const override { return true; }
     void RawGif(const uint8_t *, uint32_t) override {}
+
+private:
+    uint8_t *m_vram = nullptr;
+    uint32_t m_vramSize = 0u;
 };
 
 std::unique_ptr<GSRasterBackend> GSThreadedBackend::MakeDefault()

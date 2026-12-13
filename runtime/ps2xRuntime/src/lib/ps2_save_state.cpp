@@ -265,9 +265,12 @@ struct GSStateAccess
                backendState.transfer, backendState.transferState, backendState.localToHost, backendState.localToHostReadPos);
         if constexpr (Ar::kLoading)
         {
-            if (!gs.m_localMemoryStorage || vram.size() != gs.m_localMemorySize)
+            // (STAR: a state saved with a renderer that keeps no VRAM, PS2X_GS_RENDERER=null before Dec 12, has none:
+            // the GS memory is then left as it is)
+            if (!gs.m_localMemoryStorage || (vram.size() != gs.m_localMemorySize && !vram.empty()))
                 throw Error("state VRAM size does not match");
-            std::memcpy(gs.m_localMemoryStorage, vram.data(), vram.size());
+            if (!vram.empty())
+                std::memcpy(gs.m_localMemoryStorage, vram.data(), vram.size());
             if (gs.m_backend)
             {
                 gs.m_backend->Initialize(gs.m_localMemoryStorage, gs.m_localMemorySize);
