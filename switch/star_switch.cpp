@@ -204,6 +204,9 @@ void userAppInit(void)
     findDiscImage();
     defaultEnv("PS2X_CD_WARM", "0");
     defaultEnv("PS2X_GS_RENDERER", "null");
+    // Mesa's shader disk cache: the second start (the cache there) crashed in malloc while NVK opened it; PCSX2
+    // keeps its own pipeline cache
+    defaultEnv("MESA_SHADER_CACHE_DISABLE", "true");
     // No spin before each vblank (the PC's way to a precise deadline): on three cores the yield loop costs the game
     // threads time. And, while the port is timed, the EE's sleeps per second in the log (its headroom).
     defaultEnv("PS2X_PACING_SPIN_US", "0");
