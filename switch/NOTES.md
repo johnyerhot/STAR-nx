@@ -63,13 +63,19 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | Sticky status only for images that read bits 6-11 (FSAND 0x001 does not) | 228f7b7 | stock 23.3 → 25.7 fps |
 | MADD saturation check with `signAnyIn` instead of movemask | 5cb4b42 | stock 25.7 → 26.4 fps |
 | No saturation check before a MADD's sum on ARM64 (select on the product after it) | 72ecff8 | stock 26.4 → 27.3 fps |
-| No frame_double scene walk while smooth motion is off (~8% of the VU thread) | see git log | stock 27.3 → 27.8 fps |
+| No frame_double scene walk while smooth motion is off (~8% of the VU thread) | 0dd46cf | stock 27.3 → 27.8 fps |
+| EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | 163bd10 | stock 27.8 → 28.2 fps (one run) |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Tried, no gain
 
+- Dec 13, after 163bd10 (28.2 in one run): flush to zero (FPCR.FZ) for VU runs + divOp without normalizeResult: 27.3,
+  VU work per frame up 7% (FZ changes what the VU code does; not kept, and the fast FMACs' comment assuming FTZ is not
+  true on the Switch's VU thread). divOp with a branch-free normalization alone: 27.6. Re-bench 163bd10 first: the
+  28.2 may have been a high run. bench.py sometimes prints no summary (the "measuring end" marker lands inside a
+  vblank-stats line); the flips rate can be taken from those lines.
 - MADD saturation check: a fused multiply-add in saturated lanes (lengthens the accumulator chain) and a select built
   from the product's sign bit gave nothing; the select on the product itself (72ecff8) did. Same-build noise ~0.1 fps.
 - Core placement `STAR_CORES=GameThread=0,GIFThread=0,VUThread=1,GSThread=2,IOPThread=2` (stock): 26.4 → 23.9 fps,
@@ -89,7 +95,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Next steps
 
-1. **Stock clock is VU1-bound (27.8 fps now, 2026-12-13; seg_1C80 of one program was 28% of VU1, see the Dec 13 profile):** the critical path is EE → VU1 (EE waits in `asyncvif::sync`). Optimize
+1. **Stock clock is VU1-bound (~28 fps now, 2026-12-13; seg_1C80 is 30% of VU1, divOp 14% of it; seg_1C80 of one program was 28% of VU1, see the Dec 13 profile):** the critical path is EE → VU1 (EE waits in `asyncvif::sync`). Optimize
    the three hot VU1 programs first; ~25–30% off the VU1 path is needed for 30 fps at 1020 MHz.
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
