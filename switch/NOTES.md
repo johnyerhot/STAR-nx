@@ -104,6 +104,12 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    30% of the VU thread; inside it divOp (1/w) ~14%, stq/xgkickSync. The remaining per-instruction costs are each
    likely under the +-0.3 fps noise. Ready tracking on self-loop back edges is done (+0.3 fps, not the ~10% the
    profile suggested: those loads hit cache).
+   VU thread PC profile after 6b616b0 (session-20261213-150921.log, 28.71 fps): stq ~11% (real VU memory stores and
+   partial-dest read-modify-writes), memcpy 8% (5% is the PATH1 packet copied a second time: VU memory ->
+   m_xgkick.packet in xgkickAdvance, then the whole packet -> the GIF chunk in asyncvif::submitGif; chunks are already
+   recycled, so it is the copy itself), divOp 6% (the fdiv's first consumer, normalizeResult, takes the samples),
+   rmax in non-loop segments 5%, VIF unpack 4%. Candidate: build the PATH1 packet straight in the GIF chunk (one copy
+   fewer on the VU thread; the PATH1 filter's in-place edit and before/extra packets need care).
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
