@@ -873,7 +873,13 @@ namespace star
         {
             State &s = g_state;
             Scene scene;
-            for (size_t i = 0; i < items.size(); ++i)
+            // Smooth motion off: no scene walk (~8% of the VU thread on the Switch, which runs this job; Dec 13). The
+            // GS presents as for a job without a 3D scene, and the next frame after switching it on has no frame
+            // before it to go from (havePrevious), as after a menu.
+            const bool smooth = live().smooth60.load(std::memory_order_relaxed);
+            if (!smooth)
+                s.havePrevious = false;
+            for (size_t i = 0; smooth && i < items.size(); ++i)
             {
                 const ps2x::asyncvif::Item &item = items[i];
                 if (item.kind != ps2x::asyncvif::ItemKind::Vif1 || item.data.size() < 4096u)
@@ -895,6 +901,8 @@ namespace star
                 const int want = live().wideScreen.load(std::memory_order_relaxed) && live().screenState.load(std::memory_order_relaxed) != 4 ? 1 : 0;
                 live().wideNow.store(want == 1, std::memory_order_relaxed); // (this thread runs the job: wide_hud.cpp)
             }
+            if (!smooth)
+                return;
             if (scene.view.empty() || scene.projected.empty())
                 return; // no 3D scene in this job (menus, movies, loading): the GS presents as it always did
             const Mat4 current = load(items[scene.view[0].item].data.data() + scene.view[0].offset);
