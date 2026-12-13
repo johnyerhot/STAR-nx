@@ -4022,6 +4022,16 @@ struct VU1InterpreterAccess
         loadFlags(vu, ctx);
     }
 
+    // An EFU operation (ESADD... EEXP, not WAITP) for vu1_recomp: it reads VF (memory is current outside segments) and
+    // writes only P's pipeline, so it needs the finished EFU results moved to P first (a free slot) and nothing else
+    // genericLower syncs (flags, stores, XGKICK).
+    static void efuLower(VU1Interpreter &vu, Vu1FastCtx &ctx, uint64_t cycle, uint32_t lower, uint32_t upper)
+    {
+        vu.m_cycle = cycle;
+        commitEfu(vu, cycle);
+        vu.execLower(lower, ctx.mem, kFastMemSize, *ctx.gs, ctx.memory, upper);
+    }
+
     static void genericLower(VU1Interpreter &vu, Vu1FastCtx &ctx, uint64_t cycle, uint32_t lower, uint32_t upper)
     {
         vu.m_cycle = cycle;

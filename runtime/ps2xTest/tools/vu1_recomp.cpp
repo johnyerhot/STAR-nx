@@ -502,6 +502,9 @@ namespace
                              ((((lower >> 6) & 0x1Fu) << 2) | (lower & 3u)) >= 0x70u;
             if (!efu)
                 e.code += " syncAllNorm(vu, ctx);";
+            // ESADD... EEXP (not WAITP, 0x7B): only P's pipeline, so none of genericLower's flag and store syncing.
+            else if (((((lower >> 6) & 0x1Fu) << 2) | (lower & 3u)) != 0x7Bu)
+                e.code = "efuLower(vu, ctx, cyc, " + hx(lower) + ", " + hx(upper) + ");";
         };
         const auto viSet = [&](uint32_t reg, const std::string &value)
         {

@@ -969,13 +969,10 @@ VU1Interpreter::VU1Interpreter(Unit unit)
 
 void VU1Interpreter::resetScheduler()
 {
-    std::memset(m_flagPipeline.data(), 0, sizeof(m_flagPipeline));
+    // The flag, store and register-write pipelines are read only through their valid masks (cleared below), so
+    // their entries are left as they are: this runs before every VU1 program (~16,000 a second in-game).
     std::memset(&m_fdiv, 0, sizeof(m_fdiv));
     std::memset(m_efu.data(), 0, sizeof(m_efu));
-    std::memset(m_storePipeline.data(), 0, sizeof(m_storePipeline));
-    std::memset(m_vfWritePipeline.data(), 0, sizeof(m_vfWritePipeline));
-    std::memset(m_viWritePipeline.data(), 0, sizeof(m_viWritePipeline));
-    std::memset(m_accWritePipeline.data(), 0, sizeof(m_accWritePipeline));
     m_flagValid = 0u;
     m_storeValid = 0u;
     m_vfWriteValid = 0u;
