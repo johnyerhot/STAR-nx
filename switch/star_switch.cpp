@@ -2,8 +2,8 @@
 // after it, so main.cpp runs as it does on the PC. Here:
 //   - the program's folder is sdmc:/switch/STAR (main.cpp programDir), and the working folder too;
 //   - the disc image: STAR_ISO, else the first .chd or .iso in that folder;
-//   - the runtime's defaults for the Switch: no whole-image read into memory (PS2X_CD_WARM=0), and the renderer
-//     (PS2X_GS_RENDERER=null until PCSX2's GS runs on NVK);
+//   - the runtime's defaults for the Switch: no whole-image read into memory (PS2X_CD_WARM=0), the renderer
+//     (PS2X_GS_RENDERER=null until PCSX2's GS runs on NVK), no spin before a vblank, pacing statistics in the log;
 //   - netlog.txt in that folder ("<PC address>:<port>", e.g. 192.168.0.10:9000): stdout and stderr go to that TCP
 //     listener instead of logs/play_last.log on the SD card (star/play_log.cpp leaves them alone, STAR_NETLOG);
 //   - every thread created without a stack of its own gets 16 MB, as STAR.exe's main thread on Windows
@@ -100,6 +100,10 @@ void userAppInit(void)
     findDiscImage();
     defaultEnv("PS2X_CD_WARM", "0");
     defaultEnv("PS2X_GS_RENDERER", "null");
+    // No spin before each vblank (the PC's way to a precise deadline): on three cores the yield loop costs the game
+    // threads time. And, while the port is timed, the EE's sleeps per second in the log (its headroom).
+    defaultEnv("PS2X_PACING_SPIN_US", "0");
+    defaultEnv("PS2X_PACING_STATS", "1");
     std::printf("[switch] STAR on Horizon: folder %s, disc image %s\n", kFolder,
                 std::getenv("STAR_ISO") ? std::getenv("STAR_ISO") : "(none: put a .chd or .iso next to STAR.nro)");
 }
