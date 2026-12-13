@@ -9,6 +9,7 @@
 #include <switch.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +41,8 @@ namespace
     std::vector<ThreadStats> g_threads; // under g_lock
     std::vector<Symbol> g_symbols;
     bool g_enabled = false;
+    bool g_samplerStarted = false;
+    std::atomic<bool> g_samplerStop{false};
     Thread g_sampler;
 
     constexpr uint32_t kUnknown = 0xFFFFFFFFu;
@@ -136,7 +139,7 @@ namespace
         const Handle self = threadGetCurHandle();
         uint64_t &windowStart = g_windowStart;
         windowStart = armGetSystemTick();
-        while (true)
+        while (!g_samplerStop.load(std::memory_order_relaxed))
         {
             svcSleepThread(2'000'000); // 2 ms
             mutexLock(&g_lock);
@@ -213,6 +216,19 @@ void starProfStart(bool force)
     if (R_FAILED(threadCreate(&g_sampler, samplerMain, nullptr, nullptr, 0x10000, 0x20, 2)) ||
         R_FAILED(threadStart(&g_sampler)))
         std::printf("[prof] the sampler thread did not start\n");
+    else
+        g_samplerStarted = true;
+}
+
+// userAppExit: no thread of ours may outlive the program (the homebrew loader runs the next .nro in this process).
+void starProfStop()
+{
+    if (!g_samplerStarted)
+        return;
+    g_samplerStop.store(true);
+    threadWaitForExit(&g_sampler);
+    threadClose(&g_sampler);
+    g_samplerStarted = false;
 }
 
 // ---------------------------------------------------------------- crashes

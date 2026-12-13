@@ -35,6 +35,7 @@ namespace fs = std::filesystem;
 
 void starProfRegisterThread(Handle handle); // prof_switch.cpp
 void starProfStart(bool force);
+void starProfStop();
 void starProfReport(const char *title);
 extern "C" void raylibNxRequestClose(void);    // raylib_nx.cpp
 extern "C" void raylibNxBenchWalk(bool walk);
@@ -197,8 +198,8 @@ void userAppInit(void)
     std::printf("[switch] STAR on Horizon: folder %s, disc image %s\n", kFolder,
                 std::getenv("STAR_ISO") ? std::getenv("STAR_ISO") : "(none: put a .chd or .iso next to STAR.nro)");
     // (the bench thread starts with the game's window, starSwitchWindowUp: this runs before the C++ constructors)
-    if (g_benchSeconds <= 0 && !g_returnTo.empty())
-        envSetNextLoad(g_returnTo.c_str(), g_returnTo.c_str()); // (a plain run from the loader goes back to it too)
+    if (!g_returnTo.empty())
+        envSetNextLoad(g_returnTo.c_str(), g_returnTo.c_str()); // whatever way STAR ends, the loader comes back
 }
 
 // raylib_nx.cpp's InitWindow, inside main(): the program is fully up (userAppInit comes before the constructors).
@@ -214,6 +215,7 @@ void starSwitchWindowUp(void)
 
 void userAppExit(void)
 {
+    starProfStop();
     std::fflush(nullptr);
     socketExit();
 }
