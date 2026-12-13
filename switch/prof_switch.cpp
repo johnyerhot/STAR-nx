@@ -31,6 +31,9 @@ namespace
     struct ThreadStats
     {
         Handle handle = INVALID_HANDLE;
+        std::string name;                                 // ThreadNaming (starProfNameThread)
+        bool recordPcs = false;                           // the thread STAR_PROF_PCS names (default VUThread)
+        std::unordered_map<uint64_t, uint32_t> pcs;       // image offset -> samples, for addr2line on the PC
         uint64_t samples = 0;
         uint32_t failures = 0;
         std::unordered_map<uint32_t, uint32_t> functions; // symbol index -> samples
@@ -121,7 +124,8 @@ namespace
                 continue;
             std::vector<std::pair<uint32_t, uint32_t>> top(ts.functions.begin(), ts.functions.end());
             std::sort(top.begin(), top.end(), [](auto &a, auto &b) { return a.second > b.second; });
-            std::printf("[prof] thread %zu: %" PRIu64 " samples running, %" PRIu64 " waiting\n", t, ts.samples, ts.blocked);
+            std::printf("[prof] thread %zu %s: %" PRIu64 " samples running, %" PRIu64 " waiting\n", t,
+                        ts.name.empty() ? "-" : ts.name.c_str(), ts.samples, ts.blocked);
             {
                 std::vector<std::pair<uint32_t, uint32_t>> waits(ts.blockedIn.begin(), ts.blockedIn.end());
                 std::sort(waits.begin(), waits.end(), [](auto &a, auto &b) { return a.second > b.second; });
@@ -151,6 +155,15 @@ namespace
                     }
                 std::printf("[prof]   %5.1f%% %s  <- %s (%u), %s (%u)\n", pct, symbolName(top[i].first),
                             symbolName(best[0]), bestCount[0], symbolName(best[1]), bestCount[1]);
+            }
+            if (!ts.pcs.empty())
+            {
+                // the 400 most sampled instructions, for tools: addr2line -e STAR -f -i on the offsets
+                std::vector<std::pair<uint64_t, uint32_t>> pcs(ts.pcs.begin(), ts.pcs.end());
+                std::sort(pcs.begin(), pcs.end(), [](auto &a, auto &b) { return a.second > b.second; });
+                for (size_t i = 0; i < pcs.size() && i < 400; ++i)
+                    std::printf("[prof-pc] %zu %#" PRIx64 " %u\n", t, pcs[i].first, pcs[i].second);
+                ts.pcs.clear();
             }
             ts.samples = 0;
             ts.functions.clear();
@@ -212,6 +225,8 @@ namespace
                     continue;
                 }
                 ++ts.samples;
+                if (ts.recordPcs)
+                    ++ts.pcs[ctx.pc.x - reinterpret_cast<uintptr_t>(&_start)];
                 ++ts.functions[fn];
                 ++ts.callers[(static_cast<uint64_t>(fn) << 32) | caller];
             }
@@ -231,9 +246,42 @@ void starProfRegisterThread(Handle handle)
     if (!g_enabled)
         return;
     mutexLock(&g_lock);
+    for (const ThreadStats &ts : g_threads)
+        if (ts.handle == handle)
+        {
+            mutexUnlock(&g_lock);
+            return;
+        }
     ThreadStats ts;
     ts.handle = handle;
     g_threads.push_back(std::move(ts));
+    mutexUnlock(&g_lock);
+}
+
+void starProfNameThread(Handle handle, const char *name)
+{
+    if (!g_enabled)
+        return;
+    mutexLock(&g_lock);
+    // (a new thread names itself before its creator registers it: the name comes first then, the registration finds it)
+    const char *pcThread = std::getenv("STAR_PROF_PCS");
+    const bool recordPcs = std::strcmp(name, pcThread ? pcThread : "VUThread") == 0;
+    bool found = false;
+    for (ThreadStats &ts : g_threads)
+        if (ts.handle == handle)
+        {
+            ts.name = name;
+            ts.recordPcs = recordPcs;
+            found = true;
+        }
+    if (!found)
+    {
+        ThreadStats ts;
+        ts.handle = handle;
+        ts.name = name;
+        ts.recordPcs = recordPcs;
+        g_threads.push_back(std::move(ts));
+    }
     mutexUnlock(&g_lock);
 }
 

@@ -2960,6 +2960,15 @@ void EeScheduler::processDueDeadlines()
                     const auto firedAt = std::chrono::steady_clock::now();
                     const double lateMs = std::chrono::duration<double, std::milli>(firedAt - scheduled.hostDeadline).count();
                     ++fields;
+                    // the game's own frames: a new picture shown (DISPFB1/2 changed since the vblank before)
+                    static uint64_t flips = 0u, lastDispfb1 = 0u, lastDispfb2 = 0u;
+                    {
+                        const GSRegisters &regs = m_runtime.memory().gs();
+                        if (regs.dispfb1 != lastDispfb1 || regs.dispfb2 != lastDispfb2)
+                            ++flips;
+                        lastDispfb1 = regs.dispfb1;
+                        lastDispfb2 = regs.dispfb2;
+                    }
                     lateSumMs += lateMs;
                     lateMaxMs = std::max(lateMaxMs, lateMs);
                     droppedMs += std::chrono::duration<double, std::milli>(hostStart - scheduled.hostDeadline).count();
@@ -2972,14 +2981,14 @@ void EeScheduler::processDueDeadlines()
                     if (windowMs >= 2000.0)
                     {
                         const double cpuMs = ps2xCurrentThreadCpuMs();
-                        std::fprintf(stderr, "[vblank-stats] t=%.2f fields=%llu late avg %.2f max %.2f ms dropped %.1f ms slept %.0f ms "
+                        std::fprintf(stderr, "[vblank-stats] t=%.2f fields=%llu flips=%llu late avg %.2f max %.2f ms dropped %.1f ms slept %.0f ms "
                                              "eeCpu %.0f%% coreClass0/1/2/3/? %llu/%llu/%llu/%llu/%llu\n",
                                      std::chrono::duration<double>(firedAt - epoch).count(), static_cast<unsigned long long>(fields),
-                                     lateSumMs / static_cast<double>(fields), lateMaxMs, droppedMs, g_vbSleptMs,
+                                     static_cast<unsigned long long>(flips), lateSumMs / static_cast<double>(fields), lateMaxMs, droppedMs, g_vbSleptMs,
                                      100.0 * (cpuMs - cpuStartMs) / windowMs, static_cast<unsigned long long>(classSamples[0]),
                                      static_cast<unsigned long long>(classSamples[1]), static_cast<unsigned long long>(classSamples[2]),
                                      static_cast<unsigned long long>(classSamples[3]), static_cast<unsigned long long>(classOther));
-                        fields = classOther = 0u;
+                        fields = classOther = flips = 0u;
                         classSamples[0] = classSamples[1] = classSamples[2] = classSamples[3] = 0u;
                         lateSumMs = lateMaxMs = droppedMs = g_vbSleptMs = 0.0;
                         cpuStartMs = cpuMs;

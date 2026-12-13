@@ -45,18 +45,19 @@ def summary(text):
         end = next(i for i, l in enumerate(lines) if l.startswith('[bench] measuring end'))
     except StopIteration:
         return 'no measured window in the log'
-    fields = slept = windows = 0
+    fields = flips = slept = windows = 0
     for l in lines[start:end]:
-        m = re.search(r'\[vblank-stats\] t=([\d.]+) fields=(\d+) .* slept (\d+) ms', l)
+        m = re.search(r'\[vblank-stats\] t=([\d.]+) fields=(\d+) (?:flips=(\d+) )?.* slept (\d+) ms', l)
         if m:
             fields += int(m.group(2))
-            slept += int(m.group(3))
+            flips += int(m.group(3) or 0)
+            slept += int(m.group(4))
             windows += 1
     out = []
     if windows:
         secs = windows * 2.0
-        out.append('speed: %.1f fields/s of 59.94 = %.0f%% (%d windows); EE slept %.0f ms/s' %
-                   (fields / secs, 100 * fields / secs / 59.94, windows, slept / secs))
+        out.append('speed: %.1f fields/s of 59.94 = %.0f%% (%d windows); game frames (display flips) %.1f/s; EE slept %.0f ms/s' %
+                   (fields / secs, 100 * fields / secs / 59.94, windows, flips / secs, slept / secs))
     prof, on = [], False
     for l in lines[end:]:
         if l.startswith('[prof] ---- bench'):

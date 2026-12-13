@@ -149,6 +149,10 @@ if(STAR_VU1_SOURCES)
     else()
         target_compile_options(star_vu1_code PRIVATE -w -fno-strict-aliasing -ffp-contract=off -g0)
     endif()
+    if(NINTENDO_SWITCH)
+        # -O3, and line tables for the Switch profiler's instruction samples (switch/prof_switch.cpp, STAR_PROF_PCS)
+        target_compile_options(star_vu1_code PRIVATE -O3 -g1)
+    endif()
 endif()
 
 # A build on the stand-in game code (tools/linux/stub_game_code.py) says so next to the program; a real build removes

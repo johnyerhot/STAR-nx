@@ -38,6 +38,10 @@
 #define PS2X_IOP_SPIN_PAUSE() std::this_thread::yield()
 #endif
 
+#if defined(__SWITCH__)
+extern "C" void starSwitchThreadNamed(const char *name);
+#endif
+
 namespace ps2x::iop
 {
     namespace
@@ -366,8 +370,10 @@ namespace ps2x::iop
                 return;
             }
 #endif
-            busy.store(true, std::memory_order_release);
-            if (workerSleeping.load(std::memory_order_acquire))
+            // (seq_cst, paired with the worker's store of workerSleeping and its check of busy under wakeMutex: either
+            // we see it asleep and wake it, or it sees busy and does not sleep)
+            busy.store(true, std::memory_order_seq_cst);
+            if (workerSleeping.load(std::memory_order_seq_cst))
             {
                 std::lock_guard<std::mutex> lock(wakeMutex);
                 wakeCv.notify_one();
@@ -403,6 +409,8 @@ namespace ps2x::iop
             t_onIopWorker = true;
 #if defined(_WIN32)
             SetThreadDescription(GetCurrentThread(), L"IOPThread"); // shows up in profilers (URBAN_NATIVE_PROFILE, F6)
+#elif defined(__SWITCH__)
+            starSwitchThreadNamed("IOPThread"); // switch/star_switch.cpp: the thread's core and priority
 #endif
 #if defined(_WIN32)
             if (!iopWaitPolicy().spinOnly)
@@ -434,10 +442,10 @@ namespace ps2x::iop
                     if (++spins < 1024u)
                         continue;
                     spins = 0u;
-                    if (std::chrono::steady_clock::now() - idleSince < std::chrono::milliseconds(2))
+                    if (std::chrono::steady_clock::now() - idleSince < idleSpin())
                         continue;
                     std::unique_lock<std::mutex> lock(wakeMutex);
-                    workerSleeping.store(true, std::memory_order_release);
+                    workerSleeping.store(true, std::memory_order_seq_cst);
                     wakeCv.wait_for(lock, std::chrono::milliseconds(50),
                                     [this] { return busy.load(std::memory_order_acquire) || stopWorker.load(std::memory_order_acquire); });
                     workerSleeping.store(false, std::memory_order_release);
@@ -445,6 +453,20 @@ namespace ps2x::iop
                 runPostedBatch();
                 busy.store(false, std::memory_order_release);
             }
+        }
+
+        // How long the idle worker spins for the next batch before it sleeps (PS2X_IOP_IDLE_SPIN_US). 2 ms on the PC;
+        // on the Switch the spin (a yield loop there: no pause instruction) took a core from the EE and the VU1 thread,
+        // which have only three between them all.
+        static std::chrono::microseconds idleSpin()
+        {
+#if defined(__SWITCH__)
+            constexpr uint32_t kDefault = 100u;
+#else
+            constexpr uint32_t kDefault = 2000u;
+#endif
+            static const std::chrono::microseconds spin(envMicros("PS2X_IOP_IDLE_SPIN_US", kDefault));
+            return spin;
         }
 
         void runPostedBatch()

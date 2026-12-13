@@ -24,6 +24,8 @@ extern "C"
 }
 #elif defined(__APPLE__) || defined(__linux__)
 #include <pthread.h>
+#elif defined(__SWITCH__)
+extern "C" void starSwitchThreadNamed(const char *name); // switch/star_switch.cpp: the thread's core and priority
 #endif
 
 namespace ThreadNaming
@@ -48,6 +50,8 @@ namespace ThreadNaming
 
 #elif defined(__linux__)
         pthread_setname_np(pthread_self(), name.data());
+#elif defined(__SWITCH__)
+        starSwitchThreadNamed(std::string(name).c_str());
 #endif
     }
 }

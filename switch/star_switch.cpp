@@ -37,6 +37,7 @@ void starProfRegisterThread(Handle handle); // prof_switch.cpp
 void starProfStart(bool force);
 void starProfStop();
 void starProfReport(const char *title);
+void starProfNameThread(Handle handle, const char *name);
 extern "C" void raylibNxRequestClose(bool fastExit); // raylib_nx.cpp
 extern "C" void raylibNxBenchWalk(bool walk);
 
@@ -256,6 +257,41 @@ void starSwitchFastExit(void)
             svcUnmapMemory(t.stackMirror, t.stackMem, info.size);
     }
     __libnx_exit(0);
+}
+
+// ThreadNaming::SetCurrentThreadName (runtime/ps2xRuntime/include/ThreadNaming.h) and the IOP worker, on the thread
+// that names itself: the profiler shows the name, and STAR_CORES places the thread, e.g.
+//   STAR_CORES=GameThread=0,VUThread=1:40,IOPThread=2    (name=core[:priority]; core -1 = any of the three)
+// Unlisted threads stay as libnx creates them (any of cores 0-2, priority 0x3B; lower numbers run first).
+void starSwitchThreadNamed(const char *name)
+{
+    const Handle self = threadGetCurHandle();
+    starProfNameThread(self, name);
+    const char *spec = std::getenv("STAR_CORES");
+    if (!spec)
+        return;
+    const std::string all = spec;
+    const std::string key = std::string(name) + "=";
+    for (size_t at = 0; at < all.size();)
+    {
+        size_t end = all.find(',', at);
+        if (end == std::string::npos)
+            end = all.size();
+        const std::string item = all.substr(at, end - at);
+        at = end + 1;
+        if (item.rfind(key, 0) != 0)
+            continue;
+        const int core = std::atoi(item.c_str() + key.size());
+        const size_t colon = item.find(':');
+        Result rc = core >= 0 && core <= 2 ? svcSetThreadCoreMask(self, core, 1u << core) : svcSetThreadCoreMask(self, -1, 7u);
+        if (colon != std::string::npos && R_SUCCEEDED(rc))
+            rc = svcSetThreadPriority(self, static_cast<u32>(std::strtol(item.c_str() + colon + 1, nullptr, 0)));
+        std::printf("[switch] thread %s: core %d%s%s\n", name, core, colon != std::string::npos ? ", priority " : "",
+                    colon != std::string::npos ? item.c_str() + colon + 1 : "");
+        if (R_FAILED(rc))
+            std::printf("[switch] (could not place it: %#x)\n", rc);
+        return;
+    }
 }
 
 void userAppExit(void)
