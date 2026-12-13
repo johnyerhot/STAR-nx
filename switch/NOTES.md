@@ -95,8 +95,11 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Next steps
 
-1. **Stock clock is VU1-bound (~28 fps now, 2026-12-13; seg_1C80 is 30% of VU1, divOp 14% of it; seg_1C80 of one program was 28% of VU1, see the Dec 13 profile):** the critical path is EE → VU1 (EE waits in `asyncvif::sync`). Optimize
-   the three hot VU1 programs first; ~25–30% off the VU1 path is needed for 30 fps at 1020 MHz.
+1. **Stock clock (1020 MHz) is ~28 fps, VU1-bound** (2026-12-13; the EE waits in `asyncvif::sync`). ~7% more off the
+   VU1 path is needed for 30. `seg_1C80` of program 0x61517E43733693C9 (vu1_part_0004.cpp, a per-vertex self loop) is
+   30% of the VU thread; inside it divOp (1/w) ~14%, stq/xgkickSync, stall checks and setReady4. The remaining
+   per-instruction costs are each likely under the +-0.3 fps noise. The larger idea: cheaper cycle/ready tracking in
+   segments (rmax + setReady4 ~10% of the VU thread), a recompiler change with timing risk.
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
