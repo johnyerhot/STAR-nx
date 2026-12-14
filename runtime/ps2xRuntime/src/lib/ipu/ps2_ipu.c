@@ -925,6 +925,12 @@ static void cmd_csc(u32 opt) {
     int dte = (int)((opt >> 26) & 1u);
     int ofm = (int)((opt >> 27) & 1u);
     u32 m;
+    {   static int logged; /* STAR (Switch port): the settings a native movie decoder has to match */
+        if (logged < 3) {
+            logged++;
+            ps2_log("ipu: CSC mbc=%u dte=%d ofm=%d th0=%u th1=%u", mbc, dte, ofm, ipu_th0, ipu_th1);
+        }
+    }
     if (bit_avail() < mbc * (24u * 128u)) {
         ipu_starved = 1;
         ipu_need_qw = (mbc * (24u * 128u) - bit_avail() + 127u) / 128u;

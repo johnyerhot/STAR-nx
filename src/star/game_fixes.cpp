@@ -208,6 +208,47 @@ namespace star
         }
         constexpr auto kMpegTimedHooks = mpegTimedHooks(std::make_index_sequence<kMpegTimedCount>{});
 
+        // ---- Movie picture dump (STAR_MPEG_DUMP=<n>[,<n>...]; diagnosis only) -----------------------------------
+        // The decode loop FUN_001e9ef0 calls sceMpegGetPicture into slot 0x4bdec8 of the picture buffers (0x4bdec0 +
+        // slot * 0x118000: 640x448 RGB32 as 1120 macroblocks), then 0x114660 (returning to 0x1e9fa4). There the n-th
+        // picture is written to the log in base64 lines (for comparing a native decoder's output on a PC).
+        constexpr uint32_t kMpegAfterPicture = 0x114660u, kMpegAfterPictureReturn = 0x1E9FA4u;
+        PS2Runtime::RecompiledFunction g_mpegAfterPicture = nullptr;
+        std::vector<int> g_mpegDumpWanted;
+        int g_mpegPictures = 0;
+
+        void mpegDumpPicture(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (getRegU32(ctx, 31) == kMpegAfterPictureReturn)
+            {
+                const int index = g_mpegPictures++;
+                if (std::find(g_mpegDumpWanted.begin(), g_mpegDumpWanted.end(), index) != g_mpegDumpWanted.end())
+                {
+                    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                    const uint32_t slot = guestWord(rdram, 0x4BDEC8u);
+                    const uint32_t base = guestWord(rdram, 0x4BDEC0u) + slot * 0x118000u;
+                    const uint8_t *pic = rdram + (base & 0x1FFFFFFu);
+                    std::printf("[mpegdump] picture %d slot %u at %08x\n", index, slot, base);
+                    std::string line;
+                    for (uint32_t off = 0; off < 0x118000u; off += 3072u)
+                    {
+                        line.clear();
+                        for (uint32_t i = 0; i < 3072u; i += 3u)
+                        {
+                            const uint32_t v = (pic[off + i] << 16) | (pic[off + i + 1] << 8) | pic[off + i + 2];
+                            line += b64[v >> 18];
+                            line += b64[(v >> 12) & 63];
+                            line += b64[(v >> 6) & 63];
+                            line += b64[v & 63];
+                        }
+                        std::printf("[mpegdump] %d %u %s\n", index, off, line.c_str());
+                    }
+                    std::fflush(stdout);
+                }
+            }
+            g_mpegAfterPicture(rdram, ctx, runtime);
+        }
+
         // sceSdRemote (libsdr, 0x116360): the sound commands sent to the IOP. Traced: block transfers (0x80e0) and their
         // status queries (0x8100), whose answer tells the game when to refill the IOP's stream buffer.
         constexpr uint32_t kSceSdRemote = 0x00116360;
@@ -3281,6 +3322,19 @@ namespace star
             const bool sync = replace(runtime, kSceMcSync, &mcSyncTrace, g_mcSync);
             std::printf("[STAR trace] memory card: sceMcGetInfo %s, sceMcSync %s\n", info ? "traced" : "MISSING",
                         sync ? "traced" : "MISSING");
+        }
+        if (const char *dump = std::getenv("STAR_MPEG_DUMP"); dump && *dump)
+        {
+            for (const char *p = dump; *p;)
+            {
+                char *end = nullptr;
+                g_mpegDumpWanted.push_back(static_cast<int>(std::strtol(p, &end, 10)));
+                p = (*end == ',') ? end + 1 : end;
+                if (end == p && *p != ',')
+                    break;
+            }
+            const bool hooked = replace(runtime, kMpegAfterPicture, &mpegDumpPicture, g_mpegAfterPicture);
+            std::printf("[STAR trace] movie picture dump: %s\n", hooked ? "on" : "MISSING");
         }
         if (const char *timing = std::getenv("STAR_MPEG_TIME"); timing && *timing == '1')
         {
