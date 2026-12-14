@@ -222,5 +222,9 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    (session-20261213-203438.log; emit_rgb 7.0 -> 3.9%). The game thread still waits ~21% of the time, 70% of it in
    processDueDeadlines although the movie runs far behind real time: find out what for (PS2X_PACING_STATS=1,
    PS2X_VBLANK_WAIT_LOG=1).
+   CORRECTION (Dec 13 night): the fields/s above averaged the whole measured window, whose first ~8 s are still the
+   logos (paced, eeCpu ~15%, 60 fields/s). Movie only (vblank-stats lines with eeCpu >= 90): baseline with the skip
+   11.0, integer IDCT + bit_peek 14.5, .iso 15.1, scratchpad + vector CSC 16.2 fields/s (of 60). In the movie the EE
+   never sleeps (PS2X_PACING_STATS: no waits; eeCpu 97%): the game thread's "waits" were the logo seconds. 3.7x left.
 4. Not CPU: Switch controls for the hotkeys (F2 menu). (The .iso is on the SD card since Dec 13.)
 5. The user declined trying the 4th core (forwarder / core 3) for now.
