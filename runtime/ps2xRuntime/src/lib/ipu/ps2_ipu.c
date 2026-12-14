@@ -1147,6 +1147,32 @@ static void cmd_log_report(void) {
     }
 }
 
+/* STAR 2026-12-14: the native movie decoder (star/native_mpeg.cpp) reads the video stream from here instead of the
+   IPU commands: up to max bytes from the byte-aligned cursor on, pulling more from the toIPU chain when nothing is left
+   (as a command would). The cursor moves past them, so IPU_BP/IFC and the DMA registers say what was read. 0: the chain
+   has nothing more (the game's no-data callback refills it). */
+u32 ps2_ipu_take(u8 *dst, u32 max) {
+    u32 got = 0;
+    if (ipu_pending || ipu_cmd_active || ipu_in_command) return 0;
+    in_bit = (in_bit + 7u) & ~7ull;
+    while (got < max) {
+        u32 at, n;
+        if (bit_avail() == 0u) {
+            u32 before = in_len;
+            in_compact();
+            ps2_dmac_ipu_pull(); /* the input FIFO's 8 quadwords at a time */
+            if (in_len == before) break;
+        }
+        at = (u32)(in_bit >> 3);
+        n = in_len - at < max - got ? in_len - at : max - got;
+        memcpy(dst + got, in_buf + at, n);
+        in_bit += (u64)n * 8u;
+        got += n;
+    }
+    in_compact();
+    return got;
+}
+
 static void ipu_command(u32 cmd) {
     cmd_log_push(cmd);
     ipu_pending = 0;

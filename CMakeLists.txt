@@ -60,6 +60,7 @@ if(NINTENDO_SWITCH)
 endif()
 
 add_subdirectory(runtime EXCLUDE_FROM_ALL)
+add_subdirectory(thirdparty/libmpeg2 EXCLUDE_FROM_ALL) # the intro movies (src/star/native_mpeg.cpp)
 add_subdirectory(src)
 
 # PCSX2's GS (hardware renderer: Vulkan or Direct3D 11) as pcsx2gs.dll, loaded at run time and the default renderer

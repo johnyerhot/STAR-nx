@@ -1,6 +1,7 @@
 #include "star/wide_hud.h"
 #include "star/game_fixes.h"
 #include "star/bindings.h"
+#include "star/native_mpeg.h"
 
 #include "ps2_runtime.h"
 #include "star/live_settings.h"
@@ -3323,6 +3324,8 @@ namespace star
             std::printf("[STAR trace] memory card: sceMcGetInfo %s, sceMcSync %s\n", info ? "traced" : "MISSING",
                         sync ? "traced" : "MISSING");
         }
+        if (installNativeMpeg(runtime))
+            std::printf("[STAR] movies: native MPEG decode (STAR_NATIVE_MPEG=1)\n");
         if (const char *dump = std::getenv("STAR_MPEG_DUMP"); dump && *dump)
         {
             for (const char *p = dump; *p;)
