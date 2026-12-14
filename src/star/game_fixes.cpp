@@ -26,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" int ps2_ipu_skip_to_start_code(uint32_t *data); // runtime/ps2xRuntime/src/lib/ipu/ps2_ipu.c
@@ -152,6 +153,60 @@ namespace star
                             guestWord(rdram, kDecodedCount));
             }
         }
+
+        // ---- libmpeg timing (STAR_MPEG_TIME=1; diagnosis only) ----------------------------------------------------
+        // The intro movies' MPEG code on the EE, inclusive host time of each function (with all it calls), once a
+        // second: what a native motion compensation could save. Nested calls count in each level.
+        struct MpegTimed
+        {
+            uint32_t address;
+            const char *name;
+        };
+        constexpr MpegTimed kMpegTimed[] = {
+            {0x105960u, "_slice0"},      {0x105C10u, "_decMB0"},     {0x103500u, "_motionComp0"},
+            {0x103750u, "_getAllRefs"},  {0x103E58u, "_getRef0"},    {0x104278u, "_doMC"},
+            {0x107FC8u, "dmaRefImage"},  {0x1065B8u, "_ipuVdec"},    {0x106140u, "_motionVectors"},
+        };
+        constexpr size_t kMpegTimedCount = sizeof(kMpegTimed) / sizeof(kMpegTimed[0]);
+        PS2Runtime::RecompiledFunction g_mpegTimedOriginal[kMpegTimedCount] = {};
+        uint64_t g_mpegTimedNs[kMpegTimedCount] = {}, g_mpegTimedCalls[kMpegTimedCount] = {};
+        long long g_mpegTimedLast = 0;
+
+        long long mpegNowNs()
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        template <size_t I>
+        void mpegTimed(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const long long start = mpegNowNs();
+            g_mpegTimedOriginal[I](rdram, ctx, runtime);
+            const long long end = mpegNowNs();
+            g_mpegTimedNs[I] += static_cast<uint64_t>(end - start);
+            ++g_mpegTimedCalls[I];
+            if (g_mpegTimedLast == 0)
+                g_mpegTimedLast = end;
+            if (end - g_mpegTimedLast >= 1000000000ll)
+            {
+                const double window = static_cast<double>(end - g_mpegTimedLast);
+                std::printf("[mpeg-time]");
+                for (size_t i = 0; i < kMpegTimedCount; ++i)
+                    std::printf(" %s %llu/s %.1f%%", kMpegTimed[i].name, (unsigned long long)g_mpegTimedCalls[i],
+                                100.0 * static_cast<double>(g_mpegTimedNs[i]) / window);
+                std::printf("\n");
+                for (size_t i = 0; i < kMpegTimedCount; ++i)
+                    g_mpegTimedNs[i] = g_mpegTimedCalls[i] = 0;
+                g_mpegTimedLast = end;
+            }
+        }
+
+        template <size_t... I>
+        constexpr std::array<PS2Runtime::RecompiledFunction, sizeof...(I)> mpegTimedHooks(std::index_sequence<I...>)
+        {
+            return {&mpegTimed<I>...};
+        }
+        constexpr auto kMpegTimedHooks = mpegTimedHooks(std::make_index_sequence<kMpegTimedCount>{});
 
         // sceSdRemote (libsdr, 0x116360): the sound commands sent to the IOP. Traced: block transfers (0x80e0) and their
         // status queries (0x8100), whose answer tells the game when to refill the IOP's stream buffer.
@@ -3226,6 +3281,13 @@ namespace star
             const bool sync = replace(runtime, kSceMcSync, &mcSyncTrace, g_mcSync);
             std::printf("[STAR trace] memory card: sceMcGetInfo %s, sceMcSync %s\n", info ? "traced" : "MISSING",
                         sync ? "traced" : "MISSING");
+        }
+        if (const char *timing = std::getenv("STAR_MPEG_TIME"); timing && *timing == '1')
+        {
+            int hooked = 0;
+            for (size_t i = 0; i < kMpegTimedCount; ++i)
+                hooked += replace(runtime, kMpegTimed[i].address, kMpegTimedHooks[i], g_mpegTimedOriginal[i]) ? 1 : 0;
+            std::printf("[STAR trace] libmpeg timing: %d of %zu functions\n", hooked, kMpegTimedCount);
         }
         if (const char *trace = std::getenv("STAR_TRACE_MOVIE"); trace && (*trace == '1' || *trace == '2'))
         {
