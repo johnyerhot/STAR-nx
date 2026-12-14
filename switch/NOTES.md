@@ -217,5 +217,10 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    Dec 13 night: sta.iso (from ~/star-disc, SHA-1 = the CHD's data SHA-1) on the SD card; STAR now takes an .iso
    before a .chd; bench.py --put streams (2 min for 1.5 GB). Movie 23.9 -> 24.4 fields/s, fsFileRead 13 -> 3% of
    the game thread's waits (session-20261213-203018.log). In-game the CHD hitches (30-80 ms reads) should be gone.
+   Scratchpad shortcut in PS2Runtime::Load*/Store* (aligned accesses skip PS2Memory's general path) and emit_rgb 4
+   pixels at a time (GCC vector extensions, bit-exact against csc_pixel on 8M random pixels): 24.4 -> 25.2 fields/s
+   (session-20261213-203438.log; emit_rgb 7.0 -> 3.9%). The game thread still waits ~21% of the time, 70% of it in
+   processDueDeadlines although the movie runs far behind real time: find out what for (PS2X_PACING_STATS=1,
+   PS2X_VBLANK_WAIT_LOG=1).
 4. Not CPU: Switch controls for the hotkeys (F2 menu). (The .iso is on the SD card since Dec 13.)
 5. The user declined trying the 4th core (forwarder / core 3) for now.

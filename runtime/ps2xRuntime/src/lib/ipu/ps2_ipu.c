@@ -712,14 +712,58 @@ static u32 vq_index(u16 c) {
     return (u32)best;
 }
 
+/* STAR (Switch port): the colour conversion 4 pixels at a time (GCC vector extensions: NEON on the Switch, SSE on a
+ * PC), the same integer steps as csc_pixel: it was ~7% of the game thread in the intro videos. */
+typedef int ipu_v4si __attribute__((vector_size(16)));
+
+/* m: -1 or 0 per lane (a vector comparison) */
+static inline ipu_v4si ipu_v4_select(ipu_v4si m, ipu_v4si a, ipu_v4si b) { return (a & m) | (b & ~m); }
+
+static inline ipu_v4si ipu_v4_max(ipu_v4si a, ipu_v4si b) { return ipu_v4_select(a > b, a, b); }
+
+static inline ipu_v4si ipu_v4_clamp255(ipu_v4si v) {
+    const ipu_v4si zero = {0, 0, 0, 0}, top = {255, 255, 255, 255};
+    v = ipu_v4_max(v, zero);
+    return ipu_v4_select(v > top, top, v);
+}
+
+static void csc_row4(u32 *out, const s16 *y, const s16 *cb, const s16 *cr, int sgn) {
+    /* y: 4 pixels; cb, cr: 2 samples (each covers two pixels) */
+    const ipu_v4si Y = {y[0], y[1], y[2], y[3]};
+    const ipu_v4si Cb1 = (ipu_v4si){cb[0], cb[0], cb[1], cb[1]} - 128;
+    const ipu_v4si Cr1 = (ipu_v4si){cr[0], cr[0], cr[1], cr[1]} - 128;
+    const ipu_v4si Cr4 = (0x0cc * Cr1) >> 6, Cr5 = (0x068 * Cr1) >> 6;
+    const ipu_v4si Cb4 = (0x032 * Cb1) >> 6, Cb5 = (0x102 * Cb1) >> 6;
+    const ipu_v4si Y3 = (0x095 * (Y - 16)) >> 6;
+    ipu_v4si r = ipu_v4_clamp255((Y3 + Cr4 + 1) >> 1);
+    ipu_v4si g = ipu_v4_clamp255((Y3 - Cb4 - Cr5 + 1) >> 1);
+    ipu_v4si b = ipu_v4_clamp255((Y3 + Cb5 + 1) >> 1);
+    const ipu_v4si mx = ipu_v4_max(ipu_v4_max(r, g), b);
+    const ipu_v4si th0 = {(int)ipu_th0, (int)ipu_th0, (int)ipu_th0, (int)ipu_th0};
+    const ipu_v4si th1 = {(int)ipu_th1, (int)ipu_th1, (int)ipu_th1, (int)ipu_th1};
+    ipu_v4si a = ipu_v4_select(mx < th1, (ipu_v4si){0x40, 0x40, 0x40, 0x40}, (ipu_v4si){0x80, 0x80, 0x80, 0x80});
+    ipu_v4si zeroed;
+    int i;
+    zeroed = mx < th0; /* -1 where all three are under TH0: black, alpha 0 */
+    r &= ~zeroed;
+    g &= ~zeroed;
+    b &= ~zeroed;
+    a &= ~zeroed;
+    if (sgn) { r ^= 0x80; g ^= 0x80; b ^= 0x80; }
+    {
+        const ipu_v4si px = r | (g << 8) | (b << 16) | (a << 24);
+        for (i = 0; i < 4; i++) out[i] = (u32)px[i];
+    }
+}
+
 static void emit_rgb(const s16 *y, const s16 *cb, const s16 *cr,
                      int ofm, int dte, int sgn) {
     u32 rgb[256];
     int j, i;
     for (j = 0; j < 16; j++)
-        for (i = 0; i < 16; i++) {
+        for (i = 0; i < 16; i += 4) {
             int c = (j >> 1) * 8 + (i >> 1);
-            rgb[j * 16 + i] = csc_pixel(y[j * 16 + i], cb[c], cr[c], sgn);
+            csc_row4(&rgb[j * 16 + i], &y[j * 16 + i], &cb[c], &cr[c], sgn);
         }
     if (!ofm) {
         out_push(rgb, sizeof rgb);
