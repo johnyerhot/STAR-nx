@@ -152,5 +152,14 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    checkpoints + hash lookup that moves emulated time a little: emulated time crawls. Plan: (1) a spin skip for those
    polls (as the INTC_STAT one, d3af4d2): first a run logging which register is polled; (2) fixed-point IDCT, cheaper
    bit reader, NEON CSC; (3) m_ioRegisters (full rebuild).
+   Dec 13 later: not register polling (PS2X_IO_READ_HIST printed nothing: < ~80k I/O reads/s). PS2X_SCHED_STATS=1:
+   ~300k scheduler-loop calls/s, emulated EE ~30M cycles/s (10%). Cause of the calls: the SDK's MPEG bit reader
+   tail-jumps (J _sysbitFlush etc.) and dispatchGuestBranch(DirectJump) unwound to the scheduler loop for each.
+   Calling tail-jump targets directly (PS2X_EE_TAIL_JUMPS=1, opt-in) halved the calls (~130k/s) but the video did not
+   speed up (~14 fields / 2 s). New game-thread profile (session-20261213-185844.log): checkpointDue 20% + accountCycles
+   6.5% (its full path, not the deferral), IPU decode ~28% (decode_macroblock 8.4, bit_peek 7.7, idct 7.3, csc 4.8).
+   That explains ~2x, not 10x: likely a guest loop waiting on something in RAM, each pass a checkpoint and little
+   emulated time. Next: a guest-PC histogram at the checkpoints' full path (which guest loop), read that MPEG code, and
+   skip the wait like INTC_STAT; then the decoder. The quick save state on the SD card is in an intro video.
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.

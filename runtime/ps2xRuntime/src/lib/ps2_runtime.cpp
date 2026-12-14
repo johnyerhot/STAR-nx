@@ -2367,6 +2367,35 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     {
         pushBranchEvent(2u, sourcePc, targetPc, ctx, 0u);
         ++g_guestJumpSerial;
+        // STAR 2026-12-13: a J to a function's start (a tail call: the SDK's MPEG bit reader, _sysbitGet ->
+        // _sysbitFlush, ...) runs the function here. Before, every one unwound the guest call stack to the scheduler
+        // loop, which looked the address up and called it: ~300,000 a second in an intro video, emulated time at 10%
+        // speed. The target's JR $ra leaves ctx->pc at the caller's return address as before, so the callers above
+        // see the same as after the old way's detour. Nested tail calls are capped (a chain of J's that loops would
+        // otherwise grow the host stack); past the cap, the old way. PS2X_EE_TAIL_JUMPS=1: on. Off by default: it
+        // halved the scheduler loop's calls in the video but did not speed it up (the time is elsewhere), and normal
+        // play with it is not measured yet.
+        static int s_tailJumps = -1;
+        static uint32_t s_tailDepth = 0u; // (EE thread only)
+        if (s_tailJumps < 0)
+        {
+            const char *setting = std::getenv("PS2X_EE_TAIL_JUMPS");
+            s_tailJumps = (setting && std::string_view(setting) == "1") ? 1 : 0;
+        }
+        if (kind == GuestBranchKind::DirectJump && s_tailJumps != 0 && s_tailDepth < 32u && g_branchTraceSize == 0u)
+        {
+            if (const RecompiledFunction fn = branchTarget(targetPc))
+            {
+                ctx->pc = targetPc;
+                struct Depth // (also when the scheduler's transfer exception passes through)
+                {
+                    Depth() { ++s_tailDepth; }
+                    ~Depth() { --s_tailDepth; }
+                } depth;
+                fn(rdram, ctx, this);
+                return false;
+            }
+        }
         if (!hasFunction(targetPc))
         {
             reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
