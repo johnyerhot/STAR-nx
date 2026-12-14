@@ -28,6 +28,8 @@
 #include <thread>
 #include <vector>
 
+extern "C" int ps2_ipu_skip_to_start_code(uint32_t *data); // runtime/ps2xRuntime/src/lib/ipu/ps2_ipu.c
+
 namespace star
 {
     namespace
@@ -2925,10 +2927,49 @@ namespace star
             quadNote("rect", getRegU32(ctx, 31), x, y, x + static_cast<int32_t>(getRegU32(ctx, 6)), y + static_cast<int32_t>(getRegU32(ctx, 7)), getRegU32(ctx, 8));
             g_rect(rdram, ctx, runtime); // nothing after the call
         }
+
+        // The MPEG library's _nextStartCode (0x106a78; a0 = its decoder, whose +0x838 caches the last 32 bits the IPU
+        // gave, +0x83C how many, +0x818 the sent command's entry of the table at 0x1edf70): FDEC to the byte boundary,
+        // then FDEC 8 until _peepBit(24) is 00 00 01. The movies are constant bit rate, ~27% of them zero stuffing:
+        // ~65,000 passes a second, each 3-4 guest calls, IPU register polls and an FDEC; the intro videos ran at about
+        // a tenth of their speed. The IPU skips the bytes in one go here (ps2_ipu_skip_to_start_code) and the decoder's
+        // cache is left as the loop's last FDEC leaves it. When the IPU cannot (a command waiting) or the toIPU chain
+        // runs out before the start code, the library's own loop runs (on from where the IPU got to).
+        // STAR_FAST_START_CODE=0: always the loop.
+        constexpr uint32_t kNextStartCode = 0x106A78u;
+        constexpr uint32_t kIpuCommandTable = 0x1EDF70u;
+        PS2Runtime::RecompiledFunction g_nextStartCode = nullptr;
+
+        void nextStartCodeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t decoder = getRegU32(ctx, 4) & 0x1FFFFFFFu;
+            uint32_t data = 0u;
+            const int skip = decoder + 0x840u > PS2_RDRAM_SIZE ? 0 : ps2_ipu_skip_to_start_code(&data);
+            if (skip == 0)
+            {
+                g_nextStartCode(rdram, ctx, runtime);
+                return;
+            }
+            const uint32_t sent = guestWord(rdram, kIpuCommandTable + 4u * 4u); // FDEC's entry, as FUN_00106838 stores
+            const uint32_t bits = 32u;
+            std::memcpy(rdram + decoder + 0x818u, &sent, 4u);
+            std::memcpy(rdram + decoder + 0x838u, &data, 4u);
+            std::memcpy(rdram + decoder + 0x83Cu, &bits, 4u);
+            if (skip == 2)
+            {
+                g_nextStartCode(rdram, ctx, runtime); // the input ran out first: the library's loop goes on from here
+                return;
+            }
+            SET_GPR_S32(ctx, 2, static_cast<int32_t>(data >> 8u)); // _peepBit(24)'s result: 1
+            ctx->pc = getRegU32(ctx, 31);
+        }
     }
 
     void installGameFixes(PS2Runtime &runtime)
     {
+        if (const char *v = std::getenv("STAR_FAST_START_CODE"); !(v && *v == '0'))
+            std::printf("[STAR] movie start code skip %s%c",
+                        replace(runtime, kNextStartCode, &nextStartCodeHook, g_nextStartCode) ? "installed" : "NOT installed", 10);
         if (const char *log = std::getenv("STAR_QUAD_LOG"); log && *log == '1')
         {
             replace(runtime, kQuad, &quadLogHook, g_quad);

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define IPU_BCLR   0u
 #define IPU_IDEC   1u
@@ -641,9 +642,13 @@ static void cmd_bclr(u32 opt) {
     ipu_scd = ipu_ecd = 0;
 }
 
+static u64 fdec_by_fb[64], fdec_zero, fdec_starved; /* PS2X_IPU_STATS */
 static void cmd_fdec(u32 fb) {
     bit_skip(fb);
     ipu_data = bit_peek(32);
+    fdec_by_fb[fb & 63u]++;
+    if (!ipu_data) fdec_zero++;
+    if (ipu_starved) fdec_starved++;
     in_compact();
 }
 
@@ -822,9 +827,50 @@ static void cmd_pack(u32 opt) {
     in_compact();
 }
 
+static u64 dma_in_qw, dma_in_zero_qw, dma_in_zero_chunks, dma_in_chunks;
+/* PS2X_IPU_STATS=1 (STAR, diagnosis): once a second, the IPU commands and decoded macroblocks of that second. */
+static void ipu_stats_tick(void) {
+    static int on = -1;
+    static u64 last_ns, last_cmd[16], last_mb;
+    struct timespec ts;
+    u64 now;
+    int i;
+    if (on < 0) { const char *v = getenv("PS2X_IPU_STATS"); on = v && *v == '1'; }
+    if (!on) return;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now = (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+    if (!last_ns) last_ns = now;
+    if (now - last_ns < 1000000000ull) return;
+    fprintf(stderr, "[ipu-stats] mb=%llu bclr=%llu idec=%llu bdec=%llu vdec=%llu fdec=%llu csc=%llu other=%llu\n",
+            (unsigned long long)(stat_mb - last_mb),
+            (unsigned long long)(stat_cmd[IPU_BCLR] - last_cmd[IPU_BCLR]),
+            (unsigned long long)(stat_cmd[IPU_IDEC] - last_cmd[IPU_IDEC]),
+            (unsigned long long)(stat_cmd[IPU_BDEC] - last_cmd[IPU_BDEC]),
+            (unsigned long long)(stat_cmd[IPU_VDEC] - last_cmd[IPU_VDEC]),
+            (unsigned long long)(stat_cmd[IPU_FDEC] - last_cmd[IPU_FDEC]),
+            (unsigned long long)(stat_cmd[IPU_CSC] - last_cmd[IPU_CSC]),
+            (unsigned long long)((stat_cmd[IPU_SETIQ] - last_cmd[IPU_SETIQ]) + (stat_cmd[IPU_SETVQ] - last_cmd[IPU_SETVQ]) +
+                                 (stat_cmd[IPU_PACK] - last_cmd[IPU_PACK]) + (stat_cmd[IPU_SETTH] - last_cmd[IPU_SETTH])));
+    fprintf(stderr, "[ipu-stats] dma in qw=%llu zero qw=%llu chunks=%llu all-zero chunks=%llu\n",
+            (unsigned long long)dma_in_qw, (unsigned long long)dma_in_zero_qw, (unsigned long long)dma_in_chunks,
+            (unsigned long long)dma_in_zero_chunks);
+    dma_in_qw = dma_in_zero_qw = dma_in_chunks = dma_in_zero_chunks = 0;
+    fprintf(stderr, "[ipu-stats] fdec zero=%llu starved=%llu by bits:", (unsigned long long)fdec_zero,
+            (unsigned long long)fdec_starved);
+    for (i = 0; i < 64; i++)
+        if (fdec_by_fb[i]) fprintf(stderr, " %d:%llu", i, (unsigned long long)fdec_by_fb[i]);
+    fputc('\n', stderr);
+    memset(fdec_by_fb, 0, sizeof fdec_by_fb);
+    fdec_zero = fdec_starved = 0;
+    for (i = 0; i < 16; i++) last_cmd[i] = stat_cmd[i];
+    last_mb = stat_mb;
+    last_ns = now;
+}
+
 static void ipu_run(u32 cmd) {
     u32 code = cmd >> 28, opt = cmd & 0x0FFFFFFFu;
     tables_init();
+    ipu_stats_tick();
     stat_cmd[code]++;
     ipu_scd = ipu_ecd = 0;
     if (!ipu_starved_retry_marker(cmd)) ipu_dump_rec('K', cmd, NULL, 0u, 0, 0u);
@@ -841,6 +887,48 @@ static void ipu_run(u32 cmd) {
     case IPU_SETTH: cmd_setth(opt); break;
     default: break;
     }
+}
+
+/* STAR 2026-12-13: the MPEG library's _nextStartCode loop (FDEC to the byte boundary, then FDEC 8 until the next 24
+   bits are 00 00 01) in one go, for star/game_fixes.cpp. The movies are constant bit rate with ~27% zero stuffing
+   (runs of ~7 KB): ~65,000 FDEC 8 round trips a second, each several guest calls. The input FIFO holds 8 quadwords, so
+   the bytes are skipped as far as the input goes and more is pulled from the toIPU chain, as the FDECs would pull it.
+   Returns 1: the cursor is on the start code, IPU_CMD's data the 32 bits there (the loop's end state). 2: the chain ran
+   out first; the cursor is on the last byte that still has 32 bits after it (the state after that many FDEC 8s), the
+   library's loop goes on from there (it starves and feeds the IPU from its callback). 0: nothing done (a command
+   waiting or starved, nothing to skip, or less than 4 bytes in). *data: the 32 bits at the cursor. */
+int ps2_ipu_skip_to_start_code(u32 *data) {
+    u64 aligned = (in_bit + 7u) & ~7ull;
+    u64 skipped = 0;
+    u32 at;
+    int found = 0, align = aligned != in_bit;
+    if (ipu_pending || ipu_starved || ipu_cmd_active || ipu_in_command || !in_buf || ipu_dump_file()) return 0;
+    at = (u32)(aligned >> 3);
+    if (at + 4u > in_len) return 0;
+    for (;;) {
+        u32 before;
+        for (; at + 4u <= in_len; at++, skipped++)
+            if (in_buf[at] == 0u && in_buf[at + 1u] == 0u && in_buf[at + 2u] == 1u) { found = 1; break; }
+        if (found) break;
+        at = in_len - 4u; /* the last position checked; it is no start code */
+        skipped--;
+        in_bit = (u64)at * 8u;
+        in_compact();
+        at = (u32)(in_bit >> 3);
+        before = in_len;
+        ps2_dmac_ipu_pull();
+        if (in_len == before) break;
+        at++; /* go on after the checked position */
+        skipped++;
+    }
+    if (skipped == 0u && !align) return 0;
+    stat_cmd[IPU_FDEC] += skipped + (u64)align;
+    in_bit = (u64)at * 8u;
+    ipu_scd = ipu_ecd = 0;
+    ipu_data = bit_peek(32);
+    in_compact();
+    *data = ipu_data;
+    return found ? 1 : 2;
 }
 
 u32 ps2_ipu_want(void) { return ipu_need_qw; }
@@ -1086,9 +1174,20 @@ static void sc_scan(const u8 *b, u32 n) {
     sc_pos += n;
 }
 
+u32 ps2_ipu_count_zero_qw(const void *qw, u32 n) {
+    const u64 *w = (const u64 *)qw;
+    u32 i, z = 0;
+    for (i = 0; i < n; i++) z += (w[2 * i] | w[2 * i + 1]) == 0u;
+    return z;
+}
 void ps2_ipu_dma_in(const void *qw, u32 n) {
     in_reserve(n * 16u);
     if (!in_buf) return;
+    {
+        u32 z = ps2_ipu_count_zero_qw(qw, n);
+        dma_in_qw += n; dma_in_zero_qw += z; dma_in_chunks++;
+        if (z == n) dma_in_zero_chunks++;
+    }
     ipu_in_bytes += (u64)n * 16u;
     memcpy(in_buf + in_len, qw, n * 16u);
     sc_scan((const u8 *)qw, n * 16u);

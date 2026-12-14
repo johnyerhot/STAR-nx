@@ -1397,6 +1397,35 @@ namespace
                 // for input, and that command pulls again (ps2_dmac_ipu_pull -> here) when it needs more. With the
                 // registers still at the old place the nested pull fed these same quadwords a second time and the next
                 // ones were then skipped (STAR 2026-11-22: duplicated and lost bitstream in Shadow Tower Abyss's movie).
+                {
+                    // PS2X_IPU_STATS=1 (STAR, diagnosis): the first 40 toIPU chunks that are zeros for the most part.
+                    static const bool ipuStats = [] { const char *v = std::getenv("PS2X_IPU_STATS"); return v && *v == '1'; }();
+                    // Past the first 40000 chunks (the state load), each zero quadword's run with the bytes around it.
+                    static int shown = 0;
+                    static uint32_t chunks = 0u;
+                    if (ipuStats && ++chunks > 40000u && shown < 30)
+                    {
+                        for (uint32_t q = 0; q < n && shown < 30; ++q)
+                        {
+                            if (ps2_ipu_count_zero_qw(src + q * 16u, 1u) == 0u)
+                                continue;
+                            uint32_t end = q;
+                            while (end + 1u < n && ps2_ipu_count_zero_qw(src + (end + 1u) * 16u, 1u) == 1u)
+                                ++end;
+                            ++shown;
+                            const uint32_t at = madr + q * 16u;
+                            std::fprintf(stderr, "[ipu-zero] at=%08x zero qw=%u (chunk n=%u, tag left qwc=%x tadr=%08x) before:",
+                                         at, end - q + 1u, n, qwc & 0xFFFFu, tadr);
+                            for (int b = -32; b < 0; ++b)
+                                std::fprintf(stderr, " %02x", src[static_cast<int>(q * 16u) + b]);
+                            std::fprintf(stderr, " | after:");
+                            for (uint32_t b = (end + 1u) * 16u; b < (end + 1u) * 16u + 32u && b < room; ++b)
+                                std::fprintf(stderr, " %02x", src[b]);
+                            std::fputc('\n', stderr);
+                            q = end;
+                        }
+                    }
+                }
                 madr += n * 16u;
                 qwc -= n;
                 g_ipuPullLeft -= std::min(g_ipuPullLeft, n);
@@ -1420,6 +1449,42 @@ namespace
             const uint32_t id = static_cast<uint32_t>((tag >> 28) & 7u);
             const bool irq = ((tag >> 31) & 1u) != 0u;
             const uint32_t addr = static_cast<uint32_t>((tag >> 32) & 0xFFFFFFF0u);
+            {
+                // PS2X_IPU_STATS=1 (STAR, diagnosis): for 24 ref tags past the 4000th, which of the tag's quadwords are
+                // zero ('0') and the bytes around the zeros' edges.
+                static const bool ipuStats = [] { const char *v = std::getenv("PS2X_IPU_STATS"); return v && *v == '1'; }();
+                static uint32_t seen = 0u;
+                if (ipuStats && (id == 3u || id == 4u) && qwc != 0u && ++seen > 4000u && seen <= 4024u)
+                {
+                    uint32_t dataRoom = 0u;
+                    const uint8_t *data = ipuDmaPointer(memory, addr, dataRoom);
+                    if (data && dataRoom >= qwc * 16u)
+                    {
+                        char map[0x10000 / 1 + 1];
+                        uint32_t firstZero = ~0u, lastZero = 0u;
+                        for (uint32_t q = 0; q < qwc && q < 0x400u; ++q)
+                        {
+                            const bool zero = ps2_ipu_count_zero_qw(data + q * 16u, 1u) == 1u;
+                            map[q] = zero ? '0' : '.';
+                            if (zero) { firstZero = std::min(firstZero, q); lastZero = q; }
+                        }
+                        map[std::min<uint32_t>(qwc, 0x400u)] = '\0';
+                        std::fprintf(stderr, "[ipu-tag] tadr=%08x addr=%08x qwc=%x id=%u %s\n", tadr, addr, qwc, id, map);
+                        if (firstZero != ~0u)
+                        {
+                            const auto hex = [&](uint32_t from, const char *what)
+                            {
+                                std::fprintf(stderr, "[ipu-tag]   %s @+%x:", what, from);
+                                for (uint32_t b = from; b < from + 24u && b < qwc * 16u; ++b)
+                                    std::fprintf(stderr, " %02x", data[b]);
+                                std::fputc('\n', stderr);
+                            };
+                            hex(firstZero * 16u >= 24u ? firstZero * 16u - 24u : 0u, "before zeros");
+                            hex((lastZero + 1u) * 16u, "after zeros ");
+                        }
+                    }
+                }
+            }
             if (addr == 0u && qwc == 0u && id == 0u)
             {
                 g_ipuTagEnd = true; // an empty tag: the chain already ended

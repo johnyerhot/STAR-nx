@@ -50,6 +50,7 @@ void ps2_ipu_write32(u32 addr, u32 value);
 void ps2_ipu_dma_in(const void *qw, u32 n);
 void ps2_ipu_dma_out(void *dst, u32 n);
 u32 ps2_ipu_in_space(void);
+u32 ps2_ipu_count_zero_qw(const void *qw, u32 n); /* PS2X_IPU_STATS */
 u32 ps2_ipu_out_avail(void);
 u32 ps2_ipu_want(void);
 u32 ps2_ipu_out_pos(void);
