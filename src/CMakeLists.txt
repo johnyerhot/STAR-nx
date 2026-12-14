@@ -123,10 +123,12 @@ elseif(NINTENDO_SWITCH)
     target_sources(star PRIVATE "${CMAKE_SOURCE_DIR}/switch/star_switch.cpp" "${CMAKE_SOURCE_DIR}/switch/prof_switch.cpp")
     target_link_options(star PRIVATE "LINKER:--wrap=__syscall_thread_create")
     target_link_libraries(star PRIVATE nx m)
-    # STAR.nro next to the executable (build-switch/bin): the homebrew menu's name, author and version.
+    # STAR.nro next to the executable (build-switch/bin): the homebrew menu's name, author, version and icon
+    # (switch/icon.jpg, 256x256, drawn by switch/make_icon.py).
     add_custom_command(TARGET star POST_BUILD
         COMMAND "${DEVKITPRO}/tools/bin/nacptool" --create "STAR: Shadow Tower Abyss" "STAR" "0.9.4" "${CMAKE_BINARY_DIR}/bin/STAR.nacp"
         COMMAND "${DEVKITPRO}/tools/bin/elf2nro" "$<TARGET_FILE:star>" "${CMAKE_BINARY_DIR}/bin/STAR.nro" "--nacp=${CMAKE_BINARY_DIR}/bin/STAR.nacp"
+                "--icon=${CMAKE_SOURCE_DIR}/switch/icon.jpg"
         # prof_syms.txt: the functions' addresses and names, for the profiler on the Switch (switch/prof_switch.cpp)
         COMMAND sh "${CMAKE_SOURCE_DIR}/switch/make_prof_syms.sh" "${DEVKITPRO}/devkitA64/bin/aarch64-none-elf-nm" "$<TARGET_FILE:star>" "${CMAKE_BINARY_DIR}/bin/prof_syms.txt"
         BYPRODUCTS "${CMAKE_BINARY_DIR}/bin/STAR.nacp" "${CMAKE_BINARY_DIR}/bin/STAR.nro" "${CMAKE_BINARY_DIR}/bin/prof_syms.txt"
