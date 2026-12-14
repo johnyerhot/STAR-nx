@@ -154,6 +154,13 @@ static u32 bit_peek(u32 n) {
     u64 v;
     int i;
     if (!n) return 0;
+    /* STAR (Switch port): one 8-byte big-endian load when it fits (n <= 32, sh <= 7: at least 57 bits there, so no
+     * starvation); the byte loop only at the end of the buffer. */
+    if ((u64)byte + 8u <= in_len) {
+        memcpy(&v, in_buf + byte, 8);
+        v = __builtin_bswap64(v);
+        return (u32)((v << sh) >> (64u - n));
+    }
     v = 0;
     for (i = 0; i < 5; i++)
         v = (v << 8) | (u64)(byte + (u32)i < in_len ? in_buf[byte + (u32)i] : 0u);
@@ -374,7 +381,117 @@ static void idct_init(void) {
                          * cos((2.0 * x + 1.0) * u * 3.14159265358979323846 / 16.0);
 }
 
+/* STAR (Switch port): the double-precision IDCT below was ~20% of the game thread in the intro videos (1,024 double
+ * multiplies a block). The integer one (+-1 against it on ~0.6% of pixels, the IEEE 1180 level) is ~6x faster.
+ * PS2X_IPU_IDCT_FLOAT=1: the double one. */
+/* Integer 8x8 IDCT (Chen-Wang, the MPEG Software Simulation Group's idct.c), int intermediates. */
+#define IW1 2841 /* 2048 * sqrt(2) * cos(1 * pi / 16) */
+#define IW2 2676 /* 2048 * sqrt(2) * cos(2 * pi / 16) */
+#define IW3 2408 /* 2048 * sqrt(2) * cos(3 * pi / 16) */
+#define IW5 1609 /* 2048 * sqrt(2) * cos(5 * pi / 16) */
+#define IW6 1108 /* 2048 * sqrt(2) * cos(6 * pi / 16) */
+#define IW7 565  /* 2048 * sqrt(2) * cos(7 * pi / 16) */
+
+static inline int idct_clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+static void idct_8x8_int(const s16 *in, s16 *out, int lo, int hi) {
+    int t[64];
+    int i;
+    for (i = 0; i < 8; i++) {
+        const s16 *b = in + i * 8;
+        int *r = t + i * 8;
+        int x0, x1 = b[4] << 11, x2 = b[6], x3 = b[2], x4 = b[1], x5 = b[7], x6 = b[5], x7 = b[3], x8;
+        if (!(x1 | x2 | x3 | x4 | x5 | x6 | x7)) {
+            int dc = b[0] << 3;
+            r[0] = r[1] = r[2] = r[3] = r[4] = r[5] = r[6] = r[7] = dc;
+            continue;
+        }
+        x0 = (b[0] << 11) + 128;
+        x8 = IW7 * (x4 + x5);
+        x4 = x8 + (IW1 - IW7) * x4;
+        x5 = x8 - (IW1 + IW7) * x5;
+        x8 = IW3 * (x6 + x7);
+        x6 = x8 - (IW3 - IW5) * x6;
+        x7 = x8 - (IW3 + IW5) * x7;
+        x8 = x0 + x1;
+        x0 -= x1;
+        x1 = IW6 * (x3 + x2);
+        x2 = x1 - (IW2 + IW6) * x2;
+        x3 = x1 + (IW2 - IW6) * x3;
+        x1 = x4 + x6;
+        x4 -= x6;
+        x6 = x5 + x7;
+        x5 -= x7;
+        x7 = x8 + x3;
+        x8 -= x3;
+        x3 = x0 + x2;
+        x0 -= x2;
+        x2 = (181 * (x4 + x5) + 128) >> 8;
+        x4 = (181 * (x4 - x5) + 128) >> 8;
+        r[0] = (x7 + x1) >> 8;
+        r[1] = (x3 + x2) >> 8;
+        r[2] = (x0 + x4) >> 8;
+        r[3] = (x8 + x6) >> 8;
+        r[4] = (x8 - x6) >> 8;
+        r[5] = (x0 - x4) >> 8;
+        r[6] = (x3 - x2) >> 8;
+        r[7] = (x7 - x1) >> 8;
+    }
+    for (i = 0; i < 8; i++) {
+        const int *c = t + i;
+        s16 *o = out + i;
+        long long x0, x1 = (long long)c[32] << 8, x2 = c[48], x3 = c[16], x4 = c[8], x5 = c[56], x6 = c[40], x7 = c[24], x8;
+        if (!(x1 | x2 | x3 | x4 | x5 | x6 | x7)) {
+            const s16 v = (s16)idct_clamp((int)((c[0] + 32) >> 6), lo, hi);
+            o[0] = o[8] = o[16] = o[24] = o[32] = o[40] = o[48] = o[56] = v;
+            continue;
+        }
+        x0 = ((long long)c[0] << 8) + 8192;
+        x8 = IW7 * (x4 + x5) + 4;
+        x4 = (x8 + (IW1 - IW7) * x4) >> 3;
+        x5 = (x8 - (IW1 + IW7) * x5) >> 3;
+        x8 = IW3 * (x6 + x7) + 4;
+        x6 = (x8 - (IW3 - IW5) * x6) >> 3;
+        x7 = (x8 - (IW3 + IW5) * x7) >> 3;
+        x8 = x0 + x1;
+        x0 -= x1;
+        x1 = IW6 * (x3 + x2) + 4;
+        x2 = (x1 - (IW2 + IW6) * x2) >> 3;
+        x3 = (x1 + (IW2 - IW6) * x3) >> 3;
+        x1 = x4 + x6;
+        x4 -= x6;
+        x6 = x5 + x7;
+        x5 -= x7;
+        x7 = x8 + x3;
+        x8 -= x3;
+        x3 = x0 + x2;
+        x0 -= x2;
+        x2 = (181 * (x4 + x5) + 128) >> 8;
+        x4 = (181 * (x4 - x5) + 128) >> 8;
+        o[0]  = (s16)idct_clamp((int)((x7 + x1) >> 14), lo, hi);
+        o[8]  = (s16)idct_clamp((int)((x3 + x2) >> 14), lo, hi);
+        o[16] = (s16)idct_clamp((int)((x0 + x4) >> 14), lo, hi);
+        o[24] = (s16)idct_clamp((int)((x8 + x6) >> 14), lo, hi);
+        o[32] = (s16)idct_clamp((int)((x8 - x6) >> 14), lo, hi);
+        o[40] = (s16)idct_clamp((int)((x0 - x4) >> 14), lo, hi);
+        o[48] = (s16)idct_clamp((int)((x3 - x2) >> 14), lo, hi);
+        o[56] = (s16)idct_clamp((int)((x7 - x1) >> 14), lo, hi);
+    }
+}
+
+static void idct_8x8_float(const s16 *in, s16 *out, int lo, int hi);
+
 static void idct_8x8(const s16 *in, s16 *out, int lo, int hi) {
+    static int use_float = -1;
+    if (use_float < 0) {
+        const char *v = getenv("PS2X_IPU_IDCT_FLOAT");
+        use_float = v && *v == '1';
+    }
+    if (use_float) idct_8x8_float(in, out, lo, hi);
+    else idct_8x8_int(in, out, lo, hi);
+}
+
+static void idct_8x8_float(const s16 *in, s16 *out, int lo, int hi) {
     double tmp[64];
     int y, x, u, v;
     for (y = 0; y < 8; y++)

@@ -106,6 +106,8 @@ def main():
     p.add_argument('--bench', type=int, default=60)
     p.add_argument('--load-at', type=int, default=20)
     p.add_argument('--walk', action='store_true')
+    p.add_argument('--press', action='append', type=int, default=[], metavar='S',
+                   help='press Circle S seconds after the start (several allowed; from the boot: --load-at -1 --press 8)')
     p.add_argument('--env', action='append', default=[], help='NAME=VALUE for the run (several allowed)')
     p.add_argument('--logs', default=os.path.expanduser('netlogs'))
     p.add_argument('--put', action='append', default=[], metavar='LOCAL:REMOTE',
@@ -119,6 +121,8 @@ def main():
     if a.put_only:
         return
     star_args = ['--bench', str(a.bench), '--load-at', str(a.load_at)] + (['--walk'] if a.walk else [])
+    for s in a.press:
+        star_args += ['--press', str(s)]
     for e in a.env:
         star_args += ['--env', e]
     sent = time.time()

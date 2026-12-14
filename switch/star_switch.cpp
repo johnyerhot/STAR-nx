@@ -20,6 +20,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,6 +41,7 @@ void starProfReport(const char *title);
 void starProfNameThread(Handle handle, const char *name);
 extern "C" void raylibNxRequestClose(bool fastExit); // raylib_nx.cpp
 extern "C" void raylibNxBenchWalk(bool walk);
+extern "C" void raylibNxBenchCircle(bool down);
 
 extern "C" int __system_argc; // libnx: what main() gets
 extern "C" char **__system_argv;
@@ -54,11 +56,14 @@ namespace
     //   --load-at <s>  when the state is loaded (default 20 s after the start: the title menu is up); -1: never (the
     //                  run from the boot: the logos and the opening movie)
     //   --walk         walk forward and back (left stick) while measuring
+    //   --press <s>    press Circle (300 ms) <s> seconds after the start; several allowed (from the boot: past the
+    //                  "no memory card" notice, ~5-10 s in, into the intro movie)
     //   --return <nro> start that .nro when STAR ends (the loader)
     //   --env N=V      an environment setting for this run (before the Switch defaults below, so it wins)
     int g_benchSeconds = 0;
     int g_benchLoadAt = 20;
     bool g_benchWalk = false;
+    std::vector<int> g_benchPresses;
     std::string g_returnTo;
 
     void takeOwnArguments()
@@ -74,6 +79,8 @@ namespace
                 g_benchLoadAt = std::atoi(__system_argv[++i]);
             else if (arg == "--walk")
                 g_benchWalk = true;
+            else if (arg == "--press" && hasValue)
+                g_benchPresses.push_back(std::atoi(__system_argv[++i]));
             else if (arg == "--return" && hasValue)
                 g_returnTo = __system_argv[++i];
             else if (arg == "--env" && hasValue)
@@ -111,6 +118,22 @@ namespace
     {
         std::printf("[bench] %d s, the state loaded at %d s, settling 8 s%s\n", g_benchSeconds, g_benchLoadAt,
                     g_benchWalk ? ", walking" : "");
+        if (!g_benchPresses.empty())
+            std::thread([] {
+                std::vector<int> at = g_benchPresses;
+                std::sort(at.begin(), at.end());
+                int now = 0;
+                for (int s : at)
+                {
+                    if (s > now)
+                        sleepSeconds(s - now);
+                    now = std::max(now, s);
+                    std::printf("[bench] pressing Circle at %d s\n", s);
+                    raylibNxBenchCircle(true);
+                    svcSleepThread(300'000'000LL);
+                    raylibNxBenchCircle(false);
+                }
+            }).detach();
         if (g_benchLoadAt >= 0)
         {
             sleepSeconds(g_benchLoadAt);

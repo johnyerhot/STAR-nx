@@ -207,5 +207,12 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    a normal start (New Game). Only after loading a state saved mid-movie does the screen keep the restored picture
    (minor; save states in movies). PS2X_PCSX2_TEXTURE_PRELOADING=0 made no difference. bench.py --load-at -1: no state
    load (from the boot; 78 s did not reach a movie, the title screen idles).
+   Dec 13 night, from the boot (bench.py --load-at -1 --press 8: Circle past the no-memory-card notice into the
+   intro movie; fields/s = sum of vblank-stats fields over the measured window): skip on, 21.3 fields/s
+   (session-20261213-202058.log). IPU: integer Chen-Wang IDCT instead of the double one (+-1 on ~0.6% of pixels,
+   ~6x faster; PS2X_IPU_IDCT_FLOAT=1 the old one) and an 8-byte bit_peek: 23.9 fields/s (session-20261213-202412.log;
+   decode_macroblock 20 -> 5.9%, bit_peek 9 -> 4.5%). The game thread runs 78% now and is the limit; left: emit_rgb
+   7%, the SDK's MPEG code ~21% (_doMC, _getRef0, _decMB0, _motionComp0, _getAllRefs, _slice0, _ipuVdec), scheduler
+   + memory-access overhead ~10-15%, CHD reads (fsFileRead 13% of its waits). GS/GIF/VU threads idle. 60 needs 2.5x.
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.
