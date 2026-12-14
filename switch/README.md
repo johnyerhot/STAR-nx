@@ -54,6 +54,11 @@ python3 -I tools/build.py vu
 python3 -I tools/build.py build
 ```
 
+Without a desktop (a server, a container), run the `boot` step headless on Mesa's software Vulkan:
+`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json xvfb-run -a python3 -I tools/build.py boot ...` (the file is
+`lvp_icd.x86_64.json` on some distributions; Debian: packages `xvfb` and `mesa-vulkan-drivers`). `STAR_JOBS=<n>`
+sets the compile jobs: about 2 GB of RAM each.
+
 What the Switch build takes from it is `generated/`: the recompiled game code (`generate`) and the compiled graphics
 microcode in `generated/vu1/` (`vu`, complete only after the `boot` run). The PC build of STAR that comes out of it
 also works on the PC.
