@@ -143,7 +143,12 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    fewer on the VU thread; the PATH1 filter's in-place edit and before/extra packets need care).
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
-6. Intro videos: ~1/10 speed (session-20261213-175908.log, quick save state in an intro video; bench --bench 30, no
+6. **Intro videos: solved 2026-12-14 (a9551d7, default on the Switch).** sceMpegGetPicture is replaced by libmpeg2
+   0.5.1 (thirdparty/libmpeg2, src/star/native_mpeg.cpp; output identical to the game's decoder on a PC). Opening
+   movie from boot: 60 fields/s (was 16.2), EE ~53-65% busy, smooth picture and good audio (user), all 2265 pictures,
+   the change to the title screen fine (session-20261214-083759.log). Run with PS2X_ROTATE_SPIN_SKIP=1; not yet tried
+   without it, nor PROLOGUE/ENDING. STAR_NATIVE_MPEG=0 brings back the emulated decoder. History below.
+   Old: ~1/10 speed (session-20261213-175908.log, quick save state in an intro video; bench --bench 30, no
    --walk): 13 fields per 2 s, each ~170 ms late, EE 98% busy, no disc/VU/sync time. Game-thread PCs: EE scheduler
    bookkeeping ~45% (checkpointDue 8.5%, atomic loads ~13%, accountCycles 4.5%, processPendingEvents,
    dispatchGsInterrupt, loadSharedVu0Random, the m_ioRegisters hash lookups, eeCheckpoint*), the IPU decoder ~19%

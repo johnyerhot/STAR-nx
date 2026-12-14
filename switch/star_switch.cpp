@@ -316,6 +316,10 @@ void userAppInit(void)
     // runs at 30). With 2 ms the rest was lost: 28.7 -> 29.7 fps (Dec 13). With smooth motion (60) on, watch for images
     // shown twice and skipped (EeScheduler's comment); PS2X_MTVU_CATCHUP_MS=2 is the old way.
     defaultEnv("PS2X_MTVU_CATCHUP_MS", "10");
+    // The movies' video decoded natively with libmpeg2 (star/native_mpeg.cpp): the intro movie went from 16 to 60 fields a
+    // second (EE ~55% busy instead of 97%), whole movie and the change to the title screen fine (Dec 14).
+    // STAR_NATIVE_MPEG=0: the game's own decoder on the emulated IPU.
+    defaultEnv("STAR_NATIVE_MPEG", "1");
     std::printf("[switch] STAR on Horizon: folder %s, disc image %s\n", kFolder,
                 std::getenv("STAR_ISO") ? std::getenv("STAR_ISO") : "(none: put a .chd or .iso next to STAR.nro)");
     // (the bench thread starts with the game's window, starSwitchWindowUp: this runs before the C++ constructors)
