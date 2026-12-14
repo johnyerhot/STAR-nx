@@ -2500,7 +2500,8 @@ static PS2_FORCEINLINE bool callGuestFunctionAs(PS2Runtime &runtime, EeScheduler
 // STAR 2026-11-24 (a diagnostic). PS2X_CALL_WATCH=<hex>[,<hex>...]: every call of a guest function whose a0..a3 hold
 // one of these values is written to the log once per (function, call site): finds the code that is handed a known
 // pointer (a text, an object). PS2X_CALL_WATCH_FN=<hex>[,...]: the same for calls OF these functions, the first 40
-// each, with a0..a3, t0, t1 and the float arguments.
+// each, with a0..a3, t0, t1 and the float arguments. With PS2X_CALL_WATCH_COUNT=1 also, once a second, how many calls
+// of these functions there were from each call site.
 namespace
 {
     struct CallWatch
@@ -2525,9 +2526,42 @@ namespace
             parse("PS2X_CALL_WATCH", values);
             parse("PS2X_CALL_WATCH_FN", functions);
             on = !values.empty() || !functions.empty();
+            const char *count = std::getenv("PS2X_CALL_WATCH_COUNT");
+            counting = count && *count && *count != '0';
         }
+        bool counting = false;
     };
     const CallWatch g_callWatch;
+
+    void callWatchCount(uint32_t targetPc, uint32_t sourcePc)
+    {
+        static std::vector<std::pair<uint64_t, uint64_t>> perSite; // (target << 32 | source, calls)
+        static long long lastNs = 0;
+        const uint64_t key = (uint64_t(targetPc) << 32) | sourcePc;
+        bool found = false;
+        for (auto &entry : perSite)
+            if (entry.first == key)
+            {
+                ++entry.second;
+                found = true;
+                break;
+            }
+        if (!found && perSite.size() < 64u)
+            perSite.emplace_back(key, 1u);
+        const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (lastNs == 0)
+            lastNs = now;
+        if (now - lastNs < 1000000000ll)
+            return;
+        for (auto &entry : perSite)
+            if (entry.second)
+                std::fprintf(stderr, "[callcount] 0x%x from 0x%x: %.0f/s%c", uint32_t(entry.first >> 32), uint32_t(entry.first),
+                             double(entry.second) * 1e9 / double(now - lastNs), 10);
+        for (auto &entry : perSite)
+            entry.second = 0;
+        lastNs = now;
+    }
 
     void callWatch(R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc)
     {
@@ -2552,6 +2586,8 @@ namespace
                 hit = hit || f == targetPc;
             if (!hit)
                 return;
+            if (g_callWatch.counting)
+                callWatchCount(targetPc, sourcePc);
             for (auto &entry : counts)
                 if (entry.first == targetPc)
                 {

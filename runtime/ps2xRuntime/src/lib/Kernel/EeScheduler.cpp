@@ -236,6 +236,7 @@ void ps2xWakeEeForGsInterrupt() noexcept
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
@@ -1558,11 +1559,46 @@ int EeScheduler::rotateReadyQueue(int priority, bool interruptSafe)
     }
 
     GuestThread *self = currentThread();
+    // STAR (Switch port), as the INTC_STAT spin skip (skipToNextEvent): a thread that yields over and over while no
+    // other thread can run spins until an event (the intro videos' feed loop FUN_001ecab0 polls the pad, sets the
+    // volume and calls the demuxer, then RotateThreadReadyQueue(1): ~4,400 passes a second, the EE's time crawled to
+    // ~12% of full speed). A rotation that hands the EE to no other thread (no other ready thread at the caller's
+    // priority but threads that yielded too within the last round, or another priority's queue: those never run
+    // before the caller) counts; after a few in a row the EE's time jumps to the next due event. PS2X_ROTATE_SPIN_SKIP=1 turns it on (=2 also logs once a second).
+    static const int skipMode = [] { const char *v = std::getenv("PS2X_ROTATE_SPIN_SKIP"); return v ? std::atoi(v) : 0; }();
+    bool lonely = true;
     if (self && self->currentPriority == priority)
     {
         enqueueReady(*self);
         m_currentThreadId = 0;
         m_rescheduleRequested = true;
+        if (skipMode != 0)
+        {
+            // Every other ready thread at this priority yielded too within the last round (the video: the feed loop
+            // and the other priority-1 threads all yield while they wait for the next field).
+            static std::vector<std::pair<int, uint64_t>> lastYield; // (thread id, serial of its last yield)
+            static uint64_t serial = 0;
+            ++serial;
+            bool known = false;
+            for (auto &entry : lastYield)
+                if (entry.first == self->id)
+                {
+                    entry.second = serial;
+                    known = true;
+                }
+            if (!known && lastYield.size() < 64u)
+                lastYield.emplace_back(self->id, serial);
+            const auto &queue = m_readyQueues[priority];
+            for (int id : queue)
+            {
+                if (id == self->id)
+                    continue;
+                bool yielded = false;
+                for (const auto &entry : lastYield)
+                    yielded = yielded || (entry.first == id && serial - entry.second <= queue.size());
+                lonely = lonely && yielded;
+            }
+        }
     }
     else
     {
@@ -1572,6 +1608,38 @@ int EeScheduler::rotateReadyQueue(int priority, bool interruptSafe)
             const int head = queue.front();
             queue.pop_front();
             queue.push_back(head);
+        }
+    }
+    if (skipMode != 0)
+    {
+        static int inRow = 0;
+        static uint64_t rotations = 0, lonelyCount = 0, skips = 0;
+        static long long lastNs = 0;
+        ++rotations;
+        if (lonely)
+        {
+            ++lonelyCount;
+            if (++inRow >= 4)
+            {
+                inRow = 0;
+                ++skips;
+                skipToNextEvent();
+            }
+        }
+        else
+            inRow = 0;
+        if (skipMode >= 2)
+        {
+            const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (now - lastNs >= 1000000000ll)
+            {
+                std::fprintf(stderr, "[rotate-skip] rotations %llu lonely %llu skips %llu (prio %d, self %d, ready %zu)\n",
+                             (unsigned long long)rotations, (unsigned long long)lonelyCount, (unsigned long long)skips,
+                             priority, self ? self->id : -1, m_readyQueues[priority].size());
+                rotations = lonelyCount = skips = 0;
+                lastNs = now;
+            }
         }
     }
     (void)interruptSafe;

@@ -190,5 +190,16 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    0x1ec1d0/0x1ebf78), _sysbitFlush 13% (PSS demux), _doMC, 0x1d71f8. Next: who calls FUN_0015f540 that often
    (PS2X_CALL_WATCH_FN=15f540) and whether it is a busy-wait to skip (as INTC_STAT); then why the GS shows only the
    first picture (dump the movie's GIF uploads / DISPFB).
+   Dec 13 night, the spinning found: the movie player's feed loop FUN_001ecab0 (skip-check callback FUN_00180f10 =
+   pad read FUN_0015fc10 -> FUN_0015f540, the memsets; two volume calls FUN_001d87f0; sceMpegDemuxPssRing) ends each
+   pass with RotateThreadReadyQueue(1): ~4,400 passes/s, ~14,800 yields/s over the three priority-1 threads (1, 6, 7),
+   all yielding while they wait for the next field. PS2X_CALL_WATCH_COUNT=1 (new) gives calls/s per call site.
+   PS2X_ROTATE_SPIN_SKIP=1 (opt-in; =2 logs): when every other ready thread at the caller's priority also yielded
+   within the last round, after 4 such yields the EE's time jumps to the next event (skipToNextEvent, as INTC_STAT).
+   Video 16 -> 32 fields / 2 s (session-20261213-200304.log), yields ~850/s. Game thread now: IPU decode ~33%
+   (decode_macroblock 14, bit_peek 12, emit_rgb 7), the SDK's MPEG code (_doMC 5, _getRef0 4, _decMB0, _motionComp0).
+   Next: (a) gameplay check with the skip on (does anything in-game rotate? needs an in-game quick state) and make it
+   the default; (b) does the picture move now (user to watch); (c) the IPU decoder: bit reader, macroblock decode,
+   NEON CSC/emit_rgb.
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.
