@@ -172,5 +172,13 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    rest. Needs ~8x more: no one fix. Ideas: IPU decode on its own thread (the EE waits on it anyway?), why the
    scheduler loop iterates so much in the video (PS2X_SCHED_STATS), dispatchGsInterrupt per pending event. The in-game
    walk bench was not rerun (the SD quick state is in the video); the fix only changes runs with no EE timer interrupt.
+   Dec 13 night: PS2X_IPU_STATS=1. ~6-8 pictures/s decoded (CSC 6-8/s), 30 needed; FDEC 50-77k/s, nearly all FDEC 8
+   returning 0: _nextStartCode (0x106a78) skipping the movies' zero stuffing (PROLOGUE.PSS: 6 Mbit/s CBR, 14 of 52 MB of
+   video is zero runs, ~6.7 KB a picture; the zeros are in the file, not a DMA bug). 47e1ecc: the IPU skips them in one
+   go (star/game_fixes.cpp nextStartCodeHook): FDEC 8 ~0, but only 13-14 -> 15-16 fields / 2 s. Profile still flat
+   (IPU decode ~17%, scheduler loop ~15%, guest MPEG/demux code, callGuestFunction). Seen on the Switch: audio plays
+   (skipping), the picture stays on the first frame (or black) with and without today's changes. Next: STAR_TRACE_MOVIE=1
+   (the movie's vblank/GIF-end handlers: are decoded pictures shown at all?), then the scheduler-loop cost per guest
+   call (~360k calls/s).
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.
