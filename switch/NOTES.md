@@ -106,6 +106,19 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Next steps
 
+0. **Plan as of 2026-12-13 (end of session).** At stock no thread is saturated (session-20261213-152117.log, 28.59
+   fps): IOP 51%, VU1 44% (97% of its waits are for the next job), EE 42% (waits: vblank pacing 48%, yield 29%,
+   `asyncvif::sync` on VU1 20%, ~11% of wall time), GS 39%, GIF 14%. About one field in 2 s is dropped, a few ms
+   late: the serial chain EE -> VIF/VU1 -> GIF -> GS runs long in some frames, not a throughput limit. Order:
+   1. Timeline of the late frames (PS2X_MTVU_TRACE / PS2X_MTVU_STATS, [vblate] lines): which stage holds a late
+      frame. 1-2 runs, no code.
+   2. The EE's waits for VU1 (asyncvif::sync sites): a wait that is not needed lets the two overlap. Likely the
+      biggest lever; accuracy risk.
+   3. VU1 work: static ready tracking for non-loop segments (rmax ~5% of VU; recompiler only, low risk); the PATH1
+      double copy (parked: needs a PATH1 arena of blocks the GIF chunks reference, ps2_vu1.h + async VIF + pass
+      helpers + GIF loop, full rebuild, ~+0.5 fps); stq, divOp.
+   4. EE: callGuestFunction ~6%, scratchpad DMA copy, m_ioRegisters (full rebuild).
+   5. Core contention: 5 busy threads on 3 cores; SPU2 mix + reverb ~40% of the IOP thread.
 1. **Stock clock (1020 MHz) is ~28 fps, VU1-bound** (2026-12-13; the EE waits in `asyncvif::sync`). ~7% more off the
    VU1 path is needed for 30. `seg_1C80` of program 0x61517E43733693C9 (vu1_part_0004.cpp, a per-vertex self loop) is
    30% of the VU thread; inside it divOp (1/w) ~14%, stq/xgkickSync. The remaining per-instruction costs are each
