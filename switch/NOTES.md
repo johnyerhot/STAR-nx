@@ -69,7 +69,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | No frame_double scene walk while smooth motion is off (~8% of the VU thread) | 0dd46cf | stock 27.3 → 27.8 fps |
 | EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | 163bd10 | stock 27.8 → 28.2 fps (28.2, 28.2, 27.9 in three runs) |
 | Self loops skip the loop-top ready reads and the end-of-pass ready stores on the back edge (`VU1_RECOMP_LOOP_READY`, default on; 22 of 31 kept loops) | 6b616b0 | stock 28.41 → 28.69 fps (3 runs each, new save state); VU busy −2.4% |
-| Late vblanks catch up 10 ms instead of 2 (`PS2X_MTVU_CATCHUP_MS`, Switch default 10) | NEXT | stock 28.67 → 29.67 fps (6 ms: 29.50). Found with the MTVU trace: one field in ~6 has a ~19 ms VU1 job, its vblank ~5 ms late, 3 ms lost for good at 2 ms |
+| Late vblanks catch up 10 ms instead of 2 (`PS2X_MTVU_CATCHUP_MS`, Switch default 10) | 873f175 | stock 28.67 → 29.67 fps (6 ms: 29.50). Found with the MTVU trace: one field in ~6 has a ~19 ms VU1 job, its vblank ~5 ms late, 3 ms lost for good at 2 ms |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
