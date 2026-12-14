@@ -75,7 +75,7 @@ docker run --rm -v "$PWD":/w -v /path/to/nvk-sdk:/nvk:ro -w /w devkitpro/devkita
 ```
 
 The first build compiles the ~18,600 game files for ARM64: about half an hour on 6 cores. The result is
-`build-switch/bin/STAR.nro`, and `build-switch/sd/switch/STAR/` holds it with the Switch's settings file.
+`build-switch/bin/STAR.nro`.
 
 ## 4. Onto the SD card
 
@@ -83,8 +83,8 @@ Make `sdmc:/switch/STAR/` hold:
 
 | File | From |
 |---|---|
-| `STAR.nro` | `build-switch/sd/switch/STAR/` (or `build-switch/bin/`) |
-| `STAR settings.ini` | `build-switch/sd/switch/STAR/` (the Switch defaults: the PS2's resolution, 30 fps) |
+| `STAR.nro` | `build-switch/bin/` |
+| `STAR settings.ini` | `switch/sd/` (the Switch defaults: the PS2's resolution, 30 fps) |
 | `resources/` | `thirdparty/pcsx2-gs/resources/`, the whole folder (the renderer's shaders and font) |
 | your disc image | the `.iso`, any name; the first one found there is used |
 
