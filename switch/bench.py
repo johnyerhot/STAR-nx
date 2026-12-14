@@ -37,11 +37,19 @@ def send(ip, nro, star_args):
 
 def put(ip, local, remote):
     """One file to sdmc:/switch/<remote> through the loader (STARFILE); the loader goes on waiting."""
-    data = open(local, 'rb').read()
-    with socket.create_connection((ip, PORT), timeout=30) as s:
-        s.sendall(('STARFILE %d %s\n' % (len(data), remote)).encode())
-        s.sendall(data)
-        s.settimeout(60)
+    size = os.path.getsize(local)
+    with socket.create_connection((ip, PORT), timeout=30) as s, open(local, 'rb') as f:
+        s.sendall(('STARFILE %d %s\n' % (size, remote)).encode())
+        sent = 0
+        while True:  # streamed: a disc image does not have to fit in memory
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            s.sendall(chunk)
+            sent += len(chunk)
+            if size >= 64 << 20 and sent % (128 << 20) < (1 << 20):
+                print('  %s: %d of %d MB' % (remote, sent >> 20, size >> 20), flush=True)
+        s.settimeout(120)
         reply = s.recv(16)
     if not reply.startswith(b'OK'):
         sys.exit('the loader did not take %s: %r' % (remote, reply))

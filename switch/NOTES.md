@@ -214,5 +214,8 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    decode_macroblock 20 -> 5.9%, bit_peek 9 -> 4.5%). The game thread runs 78% now and is the limit; left: emit_rgb
    7%, the SDK's MPEG code ~21% (_doMC, _getRef0, _decMB0, _motionComp0, _getAllRefs, _slice0, _ipuVdec), scheduler
    + memory-access overhead ~10-15%, CHD reads (fsFileRead 13% of its waits). GS/GIF/VU threads idle. 60 needs 2.5x.
-4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
+   Dec 13 night: sta.iso (from ~/star-disc, SHA-1 = the CHD's data SHA-1) on the SD card; STAR now takes an .iso
+   before a .chd; bench.py --put streams (2 min for 1.5 GB). Movie 23.9 -> 24.4 fields/s, fsFileRead 13 -> 3% of
+   the game thread's waits (session-20261213-203018.log). In-game the CHD hitches (30-80 ms reads) should be gone.
+4. Not CPU: Switch controls for the hotkeys (F2 menu). (The .iso is on the SD card since Dec 13.)
 5. The user declined trying the 4th core (forwarder / core 3) for now.

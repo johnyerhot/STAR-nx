@@ -28,7 +28,7 @@ Mesa NVK for Horizon (`lib/libvulkan.a`) is expected at `/nvk` (`STAR_NVK_SDK`):
 ## Running it
 
 `build-switch/sd/switch/STAR/` is the SD card's `switch/STAR/` folder: `STAR.nro`, `STAR settings.ini` (1x, smooth
-motion off) and `netlog.txt`. Put the disc image (`.chd` or `.iso`) in the same folder; the first one found is used.
+motion off) and `netlog.txt`. Put the disc image (`.chd` or `.iso`) in the same folder; an `.iso` is used before a `.chd` (the CHD's reads hitch).
 
 - Start it in full-RAM mode (hold R while starting a game, or a forwarder), not from the album applet.
 - `netlog.txt` holds `<PC address>:<port>`: the log goes to a TCP listener there (any `nc -lk <port> > log` will do).

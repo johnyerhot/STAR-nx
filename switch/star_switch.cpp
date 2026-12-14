@@ -165,18 +165,26 @@ namespace
     {
         if (const char *iso = std::getenv("STAR_ISO"); iso && *iso)
             return;
+        // An .iso before a .chd (the CHD's reads hitch: each hunk is decompressed on the game thread).
         std::error_code error;
+        std::string chd;
         for (const auto &entry : fs::directory_iterator(kFolder, error))
         {
             std::string ext = entry.path().extension().string();
             for (char &c : ext)
                 c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (entry.is_regular_file(error) && (ext == ".chd" || ext == ".iso"))
+            if (!entry.is_regular_file(error))
+                continue;
+            if (ext == ".iso")
             {
                 setenv("STAR_ISO", entry.path().string().c_str(), 1);
                 return;
             }
+            if (ext == ".chd" && chd.empty())
+                chd = entry.path().string();
         }
+        if (!chd.empty())
+            setenv("STAR_ISO", chd.c_str(), 1);
     }
 
     void startNetLog()
