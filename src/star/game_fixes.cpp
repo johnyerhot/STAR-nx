@@ -129,6 +129,9 @@ namespace star
             ++g_inVblank;
             g_movieVblank(rdram, ctx, runtime);
             --g_inVblank;
+            static uint32_t calls = 0u; // (STAR_TRACE_MOVIE=2) a heartbeat: the handler runs at all
+            if (g_traceLines < 400 && (++calls % 60u) == 0u)
+                std::printf("[movie] vblank handler: %u calls, decoded count %u\n", calls, guestWord(rdram, kDecodedCount));
             if (g_traceLines < 400 && (guestWord(rdram, kFlagFieldDone) != 0 || before != guestWord(rdram, kDecodedCount)))
             {
                 ++g_traceLines;
@@ -3224,13 +3227,13 @@ namespace star
             std::printf("[STAR trace] memory card: sceMcGetInfo %s, sceMcSync %s\n", info ? "traced" : "MISSING",
                         sync ? "traced" : "MISSING");
         }
-        if (const char *trace = std::getenv("STAR_TRACE_MOVIE"); trace && *trace == '1')
+        if (const char *trace = std::getenv("STAR_TRACE_MOVIE"); trace && (*trace == '1' || *trace == '2'))
         {
             const bool vblank = replace(runtime, kMovieVblank, &movieVblankTrace, g_movieVblank);
             const bool gifEnd = replace(runtime, kMovieGifEnd, &movieGifEndTrace, g_movieGifEnd);
             std::printf("[STAR trace] movie display handlers: vblank %s, gif-end %s\n", vblank ? "traced" : "MISSING",
                         gifEnd ? "traced" : "MISSING");
-            g_traceLines = 400; // the display handshake works (2026-11-22): keep the hooks, mute their lines
+            g_traceLines = *trace == '2' ? 0 : 400; // the display handshake works (2026-11-22): mute unless 2
             const bool sd = replace(runtime, kSceSdRemote, &sdRemoteTrace, g_sdRemote);
             std::printf("[STAR trace] sceSdRemote: %s\n", sd ? "traced" : "MISSING");
             g_sdLines = 120; // the IOP's play position advances (2026-11-22): mute

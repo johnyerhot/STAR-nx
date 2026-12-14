@@ -180,5 +180,15 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    (skipping), the picture stays on the first frame (or black) with and without today's changes. Next: STAR_TRACE_MOVIE=1
    (the movie's vblank/GIF-end handlers: are decoded pictures shown at all?), then the scheduler-loop cost per guest
    call (~360k calls/s).
+   STAR_TRACE_MOVIE=2 (session-20261213-194321.log): the decoded-picture count (0x4bdecc) stays at 5 = the queue is
+   FULL; every display cycle the vblank handler sends one, gif-end frees it (5->4), the decoder refills at once. So
+   decoding is not the limit; the vblanks are (~7/s: emulated time ~36M cycles/s, EE 97% busy, never idle). And the
+   screen keeps the first frame although pictures are sent (a separate GS/display problem; the user sees scan lines
+   in some runs, a clean frame in others). Cycle-weighted PCs (PS2X_CKPT_PC_HIST=1, session-20261213-194448.log):
+   memset 0x123cdc ~20% (48-byte clears from FUN_0015f540, a per-slot state machine over 0x317230 + i*0x58 that asks
+   the sound code 0x1d7af0/0x1d7e90/0x1d7de8; ~20k calls/s = likely a thread polling), memcpy 0x123b14 7-15% (from
+   0x1ec1d0/0x1ebf78), _sysbitFlush 13% (PSS demux), _doMC, 0x1d71f8. Next: who calls FUN_0015f540 that often
+   (PS2X_CALL_WATCH_FN=15f540) and whether it is a busy-wait to skip (as INTC_STAT); then why the GS shows only the
+   first picture (dump the movie's GIF uploads / DISPFB).
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.
