@@ -28,6 +28,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 
   About 1.3 of the 3 cores in total. At 1785 MHz the limit is no longer total CPU but which thread holds up a frame.
 
+- Handheld clocks (1020 / 384 / 1331 MHz), f4fb42f: **29.25, 29.05, 29.24 fps** (docked 1020 / 768 / 1600: 29.67).
+  Thread load as docked (GS 40%, VU 46%, EE 43%); the vblanks come up to ~13 ms late, past the 10 ms catch-up
+  (session-20261213-174933.log).
+
 ## Measuring
 
 - Bench: `python3 -I switch/bench.py <switch-ip> --nro build-switch/bin/STAR.nro --bench 60 --walk
@@ -35,6 +39,8 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 - **Loader reset:** hbloader runs each .nro in the same process, and a fast exit leaves GPU memory borrowed. STAR's
   own `__libnx_initheap` starts the heap above it, but after about 3 runs the loader needs a full reset: close the
   software from Home, start the homebrew menu holding R, start star-loader.
+- bench.py sends the prof_syms.txt next to the .nro; a copied .nro without one runs with the Switch's older symbols
+  (fps right, profile names wrong). Copy prof_syms.txt along, or bench build-switch/bin/STAR.nro.
 - PC samples for one thread: `--env STAR_PROF_PCS=<thread name>`; map the addresses with
   `/opt/devkitpro/devkitA64/bin/aarch64-none-elf-addr2line -e build-switch/bin/STAR -i -s -a -f` (in the docker image).
 - `PS2X_IOP_THREAD_LOG=1`: per-IOP-thread run and idle cycles.

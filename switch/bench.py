@@ -22,6 +22,9 @@ def send(ip, nro, star_args):
     data = open(nro, 'rb').read() if nro else b''
     syms_path = os.path.join(os.path.dirname(nro), 'prof_syms.txt') if nro else None
     syms = open(syms_path, 'rb').read() if syms_path and os.path.exists(syms_path) else b''
+    if nro and not syms:
+        # the Switch then keeps the prof_syms.txt of an earlier run: the profile names the wrong functions
+        print('warning: no prof_syms.txt next to %s; the profile will use stale symbols' % nro, file=sys.stderr)
     with socket.create_connection((ip, PORT), timeout=30) as s:
         s.sendall(('STARRUN %d %d %s\n' % (len(data), len(syms), ' '.join(star_args))).encode())
         s.sendall(data)
