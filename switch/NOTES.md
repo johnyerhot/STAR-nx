@@ -4,6 +4,11 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 
 ## State (2026-12-13)
 
+- **NEW BENCH STATE 2026-12-14 ~15:40 (combat):** an enemy in front, gun out; the old state ended in a movie. Bench with
+  `--back` (the left stick half back the whole time; standing still, the enemy kills the player ~54 s in and the
+  game-over screen spoils the figure). Baseline, build 7f06f7d + `--back`: **26.43 / 26.57 / 26.73 fps** (avg 26.58),
+  EE 94-97% for the first ~15 s, then 86-88% (sessions 20261214-154236/154420/154601). Clock/dock mode not logged:
+  [fill in]. Combat is much heavier than the old state (29.67): compare only runs on this state from here on.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 

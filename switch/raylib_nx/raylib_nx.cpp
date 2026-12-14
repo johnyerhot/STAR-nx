@@ -55,7 +55,7 @@ namespace
     bool g_minusCombo = false;     // a combination was used while Minus is held: its release is no Pause
     uint64_t g_pauseUntil = 0;     // the P key is down until this tick
     bool g_pausePressed = false, g_saveStatePressed = false, g_loadStatePressed = false; // taken by IsKeyPressed
-    std::atomic<bool> g_benchWalk{false}; // star_switch.cpp's bench: the left stick forward 2 s, back 2 s
+    std::atomic<int> g_benchWalk{0}; // star_switch.cpp's bench: 1 = the left stick forward 2 s, back 2 s; 2 = slowly back (half the stick)
     std::atomic<uint64_t> g_benchButtons{0}; // star_switch.cpp's bench: buttons held down (--press)
 
     void padPoll()
@@ -79,8 +79,10 @@ namespace
         const uint64_t down = raw & ~g_rawBefore;
         g_sticks[0] = padGetStickPos(&g_pad, 0);
         g_sticks[1] = padGetStickPos(&g_pad, 1);
-        if (g_benchWalk.load(std::memory_order_relaxed))
-            g_sticks[0] = HidAnalogStickState{0, (armTicksToNs(now) / 2'000'000'000ull) % 2 ? -JOYSTICK_MAX : JOYSTICK_MAX};
+        if (const int walk = g_benchWalk.load(std::memory_order_relaxed))
+            g_sticks[0] = walk == 2 ? HidAnalogStickState{0, -JOYSTICK_MAX / 2}
+                                    : HidAnalogStickState{0, (armTicksToNs(now) / 2'000'000'000ull) % 2 ? -JOYSTICK_MAX
+                                                                                                        : JOYSTICK_MAX};
         uint64_t game = (raw | g_benchButtons.load(std::memory_order_relaxed)) & ~static_cast<uint64_t>(HidNpadButton_Minus);
         if (raw & HidNpadButton_Minus)
         {
@@ -190,7 +192,7 @@ void raylibNxRequestClose(bool fastExit)
     g_fastExit = fastExit;
     g_closeRequested = true;
 }
-void raylibNxBenchWalk(bool walk) { g_benchWalk.store(walk); }
+void raylibNxBenchWalk(int walk) { g_benchWalk.store(walk); }
 void raylibNxBenchCircle(bool down) { g_benchButtons.store(down ? static_cast<uint64_t>(HidNpadButton_A) : 0u); } // A = Circle
 
 // ---------------------------------------------------------------- window

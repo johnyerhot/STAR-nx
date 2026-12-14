@@ -40,7 +40,7 @@ void starProfStop();
 void starProfReport(const char *title);
 void starProfNameThread(Handle handle, const char *name);
 extern "C" void raylibNxRequestClose(bool fastExit); // raylib_nx.cpp
-extern "C" void raylibNxBenchWalk(bool walk);
+extern "C" void raylibNxBenchWalk(int walk); // 0 still, 1 forward and back, 2 slowly back
 extern "C" void raylibNxBenchCircle(bool down);
 
 extern "C" int __system_argc; // libnx: what main() gets
@@ -56,13 +56,14 @@ namespace
     //   --load-at <s>  when the state is loaded (default 20 s after the start: the title menu is up); -1: never (the
     //                  run from the boot: the logos and the opening movie)
     //   --walk         walk forward and back (left stick) while measuring
+    //   --back         walk slowly back the whole time (half the stick; away from an enemy in front)
     //   --press <s>    press Circle (300 ms) <s> seconds after the start; several allowed (from the boot: past the
     //                  "no memory card" notice, ~5-10 s in, into the intro movie)
     //   --return <nro> start that .nro when STAR ends (the loader)
     //   --env N=V      an environment setting for this run (before the Switch defaults below, so it wins)
     int g_benchSeconds = 0;
     int g_benchLoadAt = 20;
-    bool g_benchWalk = false;
+    int g_benchWalk = 0;
     std::vector<int> g_benchPresses;
     std::string g_returnTo;
 
@@ -78,7 +79,9 @@ namespace
             else if (arg == "--load-at" && hasValue)
                 g_benchLoadAt = std::atoi(__system_argv[++i]);
             else if (arg == "--walk")
-                g_benchWalk = true;
+                g_benchWalk = 1;
+            else if (arg == "--back")
+                g_benchWalk = 2;
             else if (arg == "--press" && hasValue)
                 g_benchPresses.push_back(std::atoi(__system_argv[++i]));
             else if (arg == "--return" && hasValue)
@@ -117,7 +120,7 @@ namespace
     void benchMain()
     {
         std::printf("[bench] %d s, the state loaded at %d s, settling 8 s%s\n", g_benchSeconds, g_benchLoadAt,
-                    g_benchWalk ? ", walking" : "");
+                    g_benchWalk == 2 ? ", walking slowly back" : g_benchWalk ? ", walking" : "");
         if (!g_benchPresses.empty())
             std::thread([] {
                 std::vector<int> at = g_benchPresses;
@@ -146,7 +149,7 @@ namespace
         std::printf("[bench] measuring start\n");
         sleepSeconds(g_benchSeconds);
         std::printf("[bench] measuring end\n");
-        raylibNxBenchWalk(false);
+        raylibNxBenchWalk(0);
         starProfReport("bench");
         if (!g_returnTo.empty())
             envSetNextLoad(g_returnTo.c_str(), g_returnTo.c_str());
