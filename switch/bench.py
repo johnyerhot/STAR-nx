@@ -117,7 +117,7 @@ def main():
     p.add_argument('--press', action='append', type=int, default=[], metavar='S',
                    help='press Circle S seconds after the start (several allowed; from the boot: --load-at -1 --press 8)')
     p.add_argument('--env', action='append', default=[], help='NAME=VALUE for the run (several allowed)')
-    p.add_argument('--logs', default=os.path.expanduser('netlogs'))
+    p.add_argument('--logs', default=os.environ.get('STAR_NETLOGS', 'netlogs'))
     p.add_argument('--put', action='append', default=[], metavar='LOCAL:REMOTE',
                    help='copy a file or folder to sdmc:/switch/REMOTE first (several allowed)')
     p.add_argument('--put-only', action='store_true', help='only copy the --put files, start nothing')

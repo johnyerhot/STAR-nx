@@ -35,7 +35,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 ## Measuring
 
 - Bench: `python3 -I switch/bench.py <switch-ip> --nro build-switch/bin/STAR.nro --bench 60 --walk
-  [--env N=V] [--put L:R]`. Logs: `netlogs`.
+  [--env N=V] [--put L:R]`. Logs: `--logs <dir>` or `$STAR_NETLOGS` (default `netlogs/`).
 - **Loader reset:** hbloader runs each .nro in the same process, and a fast exit leaves GPU memory borrowed. STAR's
   own `__libnx_initheap` starts the heap above it, but after about 3 runs the loader needs a full reset: close the
   software from Home, start the homebrew menu holding R, start star-loader.

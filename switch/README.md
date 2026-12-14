@@ -1,8 +1,104 @@
-# STAR on the Nintendo Switch (homebrew .nro) — work in progress
+# Building STAR-NX (STAR on the Nintendo Switch)
 
-A native Switch build of STAR: the same recompiled game, runtime and PCSX2 GS, compiled for the Switch's
-Cortex-A57 with devkitA64 + libnx. No emulation and no Linux on the Switch. For personal use: you build it from your
-own disc image (docs/BUILDING.md) and copy the .nro to your SD card.
+You build `STAR.nro` yourself, from your own disc image: no built `.nro` is ever published (it would contain the
+game's recompiled program; see the [README](../README.md)). The steps below run on an x86-64 Linux PC. Tested on
+Debian 13 with Docker.
+
+## What you need
+
+- **Docker** (the Switch build and the Mesa build run in containers). The commands below use `docker`; put `sudo`
+  in front if your user is not in the `docker` group.
+- What STAR's own Linux build needs (step 2): CMake 3.21+, Ninja, GCC 13+ or Clang 17+, Python 3, Git, the X11 /
+  Vulkan / sound development packages listed in [docs/BUILDING.md](../docs/BUILDING.md#linux), and a display with
+  Vulkan (or `xvfb-run` with Mesa's software Vulkan) for one 40-second run.
+- About 30 GB of free disk space and about 12 GB of RAM.
+- **Your own disc image** of SLPS-25217 with the 2011 English fan translation patch, as an `.iso` (convert a `.chd`
+  once with `chdman extractdvd -i game.chd -o game.iso`, from MAME's tools).
+- A Switch with Atmosphère and the homebrew menu.
+
+## 1. The Vulkan driver: Mesa NVK for the Switch (once)
+
+STAR draws with PCSX2's Vulkan renderer. On the Switch the Vulkan driver is Mesa's NVK, ported to Horizon by
+danfromtico ([mesa-switch](https://github.com/danfromtico/mesa-switch)), linked into the `.nro` as one static
+library. STAR-NX is built against commit `4a04094393d` with a small patch (`switch/nvk/mesa-switch.patch`): three
+build fixes for Linux hosts (the Rust ARM64 target in the Docker image, and the Switch `rustc` wrapper installed
+under its own name so it doesn't replace the native one) and `-O2` instead of `-O1`.
+
+```
+git clone https://github.com/danfromtico/mesa-switch
+cd mesa-switch
+git checkout 4a04094393d
+git apply /path/to/STAR-NX/switch/nvk/mesa-switch.patch
+./build-switch.sh            # Docker; builds its own image the first time. Takes a while.
+mkdir -p ../nvk-sdk/lib ../nvk-sdk/include
+cp builddir-switch/src/nouveau/vulkan/libvulkan.a ../nvk-sdk/lib/
+cp -r include/vulkan include/vk_video ../nvk-sdk/include/
+```
+
+`nvk-sdk/` (about 125 MB) is what the STAR-NX build needs. Keep it; it only has to be built again for a newer Mesa.
+
+## 2. Recompile the game from your disc (on the PC)
+
+This is STAR's own Linux build, steps and all: [docs/BUILDING.md, Linux](../docs/BUILDING.md#linux). From the
+repository's folder:
+
+```
+mkdir -p game
+python3 -I tools/iso_extract.py "<your disc image>.iso" SLPS_252.17 game/SLPS_252.17
+python3 -I tools/build.py recomp
+python3 -I tools/build.py generate
+python3 -I tools/build.py vu
+python3 -I tools/build.py build
+python3 -I tools/build.py boot --iso "<your disc image>.iso" --seconds 40
+python3 -I tools/build.py vu
+python3 -I tools/build.py build
+```
+
+What the Switch build takes from it is `generated/`: the recompiled game code (`generate`) and the compiled graphics
+microcode in `generated/vu1/` (`vu`, complete only after the `boot` run). The PC build of STAR that comes out of it
+also works on the PC.
+
+## 3. Build STAR.nro
+
+In devkitPro's Docker image, with the repository mounted at `/w` and `nvk-sdk/` at `/nvk`:
+
+```
+docker run --rm -v "$PWD":/w -v /path/to/nvk-sdk:/nvk:ro -w /w devkitpro/devkita64 \
+    cmake -S . -B build-switch -G Ninja -DCMAKE_TOOLCHAIN_FILE=/w/switch/cmake/switch-toolchain.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo
+docker run --rm -v "$PWD":/w -v /path/to/nvk-sdk:/nvk:ro -w /w devkitpro/devkita64 \
+    ninja -C build-switch star
+```
+
+The first build compiles the ~18,600 game files for ARM64: about half an hour on 6 cores. The result is
+`build-switch/bin/STAR.nro`, and `build-switch/sd/switch/STAR/` holds it with the Switch's settings file.
+
+## 4. Onto the SD card
+
+Make `sdmc:/switch/STAR/` hold:
+
+| File | From |
+|---|---|
+| `STAR.nro` | `build-switch/sd/switch/STAR/` (or `build-switch/bin/`) |
+| `STAR settings.ini` | `build-switch/sd/switch/STAR/` (the Switch defaults: the PS2's resolution, 30 fps) |
+| `resources/` | `thirdparty/pcsx2-gs/resources/`, the whole folder (the renderer's shaders and font) |
+| your disc image | the `.iso`, any name; the first one found there is used |
+
+Start the homebrew menu in **full-RAM mode** (hold R while starting any game), then start STAR. From the album
+applet there isn't enough memory. The first start prepares the renderer's shaders, so it is slower.
+
+Memory card saves and save states are kept in the same folder (`memcards/`, `states/`). Controls are in the [README](../README.md#playing).
+
+## Options
+
+`STAR settings.ini` is STAR's settings file (its comments explain each line). Lower-level runtime options are
+environment variables: their Switch defaults are set in `switch/star_switch.cpp` (`defaultEnv`), and `bench.py --env`
+sets them for a test run. A few:
+
+- `STAR_NATIVE_MPEG=0`: decode the movies the PS2 way, on the emulated IPU (slow; for comparison).
+- `PS2X_ROTATE_SPIN_SKIP=1`: skip threads that only yield to each other (helps the movies' audio thread; being
+  tested, off by default).
+- `netlog.txt` in the folder, holding `<PC address>:<port>`: the log goes over the network to a listener there
+  (`nc -lk <port> > star.log`) instead of `logs/play_last.log` on the SD card.
 
 ## How the port is put together
 
@@ -10,56 +106,25 @@ own disc image (docs/BUILDING.md) and copy the .nro to your SD card.
 |---|---|
 | SSE intrinsics (runtime, generated code) | `include/x86-intrinsics/`: `immintrin.h`, `smmintrin.h`... each include sse2neon (v1.8.0, MIT). The runtime's own sources stay unchanged |
 | raylib (window, gamepad, audio, clock) | `raylib_nx/`: raylib 5.5's `raylib.h` (zlib) with the functions STAR calls implemented on libnx: HID gamepad (positional: B = Cross, A = Circle, Y = Square, X = Triangle), audout for the 48 kHz stream, `appletMainLoop` for quitting. No window: the GS presents itself |
-| GS renderer | PCSX2's Vulkan renderer linked in (`thirdparty/pcsx2-gs`, `NINTENDO_SWITCH` branch) on Mesa's NVK driver for Horizon, as the Demon's Souls Switch port uses it: static `libvulkan.a` (a copy with its `vk*` functions renamed `nvk_vk*`, since PCSX2 keeps function pointers of those names), `VK_NN_vi_surface` on the default NWindow (`WindowInfo::Type::Horizon`). PCSX2's NEON `GSVector` headers (upstream, same commit) and its C++ rasterizer instead of the x86 JIT; shaderc built from source and linked in; `compat/switch/` has the Horizon versions of `common/Linux` and a cpuinfo stand-in. The runtime's backend runs its Linux code with stand-ins (`gs_pcsx2_backend.cpp`, `PS2X_PCSX2GS_SWITCH`). Shaders read from `resources/` next to STAR.nro |
+| GS renderer | PCSX2's Vulkan renderer linked in (`thirdparty/pcsx2-gs`, `NINTENDO_SWITCH` branch) on Mesa's NVK for Horizon: static `libvulkan.a` (a copy with its `vk*` functions renamed `nvk_vk*`, since PCSX2 keeps function pointers of those names), `VK_NN_vi_surface` on the default NWindow. PCSX2's NEON `GSVector` headers and its C++ rasterizer instead of the x86 JIT; shaderc built from source and linked in; `compat/switch/` has the Horizon versions of `common/Linux` and a cpuinfo stand-in. Shaders are read from `resources/` next to STAR.nro |
+| Movies | `src/star/native_mpeg.cpp`: the MPEG-2 video decoded with libmpeg2 (`thirdparty/libmpeg2`) in place of the game's IPU-driven decoder |
+| Start-up | `star_switch.cpp`: folder, disc image, the Switch's defaults, 16 MB thread stacks, network log |
 | Toolchain | `cmake/switch-toolchain.cmake`, from the Demon's Souls Switch port (GPL-3.0 lineage: Far Cry 3 port, skate3recomp-nx, StevensND) |
 
-## Building (so far)
+## Development: remote test runs
 
-Inside the `devkitpro/devkita64` Docker image, with the repository mounted at `/w`:
+`star-loader.nro` (`ninja -C build-switch star-loader`) runs STAR builds sent over the network, one after another:
 
-```
-cmake -S . -B build-switch -G Ninja -DCMAKE_TOOLCHAIN_FILE=/w/switch/cmake/switch-toolchain.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo
-ninja -C build-switch star star-loader
-```
+1. On the Switch: `switch/star-loader.nro` on the SD card, started from the homebrew menu in full-RAM mode. It shows
+   its address and waits on port 28771.
+2. On the PC: `python3 -I switch/bench.py <Switch address> --nro build-switch/bin/STAR.nro --bench 60 --walk`
+   sends the build and its `prof_syms.txt`; STAR loads the quick save state 20 s after the start, settles 8 s,
+   measures 60 s (walking forward and back with `--walk`), reports and closes. `--load-at -1 --press 8` starts from
+   the boot instead (Circle past the memory card notice); `--env NAME=VALUE` sets an option for that run;
+   `--put LOCAL:REMOTE` copies a file or folder to `sdmc:/switch/REMOTE` first.
+3. The script follows the run's network log and prints the speed and the profile of each busy thread.
 
-Mesa NVK for Horizon (`lib/libvulkan.a`) is expected at `/nvk` (`STAR_NVK_SDK`): mount the Demon's Souls port's
-`nvk-sdk` there (`docker run -v .../nvk-sdk:/nvk:ro ...`).
+After about three runs the loader needs a full restart (close it from the Home menu and start it again): each run
+leaves some GPU memory behind.
 
-## Running it
-
-`build-switch/sd/switch/STAR/` is the SD card's `switch/STAR/` folder: `STAR.nro`, `STAR settings.ini` (1x, smooth
-motion off) and `netlog.txt`. Put the disc image (`.chd` or `.iso`) in the same folder; an `.iso` is used before a `.chd` (the CHD's reads hitch).
-
-- Start it in full-RAM mode (hold R while starting a game, or a forwarder), not from the album applet.
-- `netlog.txt` holds `<PC address>:<port>`: the log goes to a TCP listener there (any `nc -lk <port> > log` will do).
-  Without the file it goes to `logs/play_last.log` on the SD card (slower: every line is a card write).
-- Put PCSX2's `resources/` folder (`thirdparty/pcsx2-gs/resources`) in the same folder: the GS reads its shaders
-  there. `PS2X_GS_RENDERER=null` (as an `--env` or in the settings) runs without drawing.
-
-## Remote test runs
-
-`star-loader.nro` (build target `star-loader`) runs STAR builds sent over the network, one after another:
-
-1. On the Switch: `switch/star-loader.nro` on the SD card, started from the homebrew menu in full-RAM mode (hold R on
-   a game), sys-clk as wanted. It shows its address and waits on port 28771.
-2. Here: `python3 -I switch/bench.py <Switch address> --nro build-switch/bin/STAR.nro --bench 60 --walk`
-   sends the build and its `prof_syms.txt`; STAR loads the quick save state 20 s after the start, settles 8 s, measures
-   60 s (walking forward and back with `--walk`), reports and closes, and the loader waits for the next one.
-   `--env NAME=VALUE` sets a runtime option for that run (e.g. `--env PS2X_INTC_SPIN_SKIP=0`). Without `--nro` the
-   STAR.nro already there runs.
-   `--put LOCAL:REMOTE` copies a file or folder to `sdmc:/switch/REMOTE` first (the loader's `STARFILE` request), e.g.
-   `--put thirdparty/pcsx2-gs/resources:STAR/resources`; with `--put-only` nothing is started.
-3. The script follows the run's network log (`netlog.txt`) and prints the speed over the measured seconds and the
-   profile of each busy thread.
-
-In play: tap Minus = Pause, Minus + L = save state, Minus + R = load state.
-
-## Status
-
-- [x] Runtime, IOP and the raylib stand-in compile for the Switch
-- [x] Recompiled game code compiles for the Switch (18,600 files, ~30 min on 6 cores, no errors)
-- [x] STAR's own layer (`src/`) links into `build-switch/bin/STAR.nro` (null GS, sound, network log)
-- [x] ...and it boots on the Switch; in-game at 23 of 30 game frames a second (sys-clk 1785 MHz), VU1-bound
-- [x] PCSX2's GS on NVK (Vulkan): draws in-game, the default; 23.7 game frames a second, still VU1-bound
-- [x] VU1, IOP and EE optimizations: 29.5 of 30 game frames a second in-game (1785 MHz). Details and next steps: NOTES.md
-- [ ] Controls for the hotkeys (F2 menu, save states), Switch defaults
+Performance work, measurements and what was tried: [NOTES.md](NOTES.md).

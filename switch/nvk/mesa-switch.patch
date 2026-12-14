@@ -1,0 +1,65 @@
+diff --git a/Docker.rust b/Docker.rust
+index 2405f300d52..e2fdd4d44af 100644
+--- a/Docker.rust
++++ b/Docker.rust
+@@ -32,6 +32,7 @@ RUN cd /tmp && \
+ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain nightly && \
+     . $HOME/.cargo/env && \
+     rustup component add rust-src && \
++    rustup target add aarch64-unknown-linux-gnu && \
+     cargo install bindgen-cli cbindgen
+ 
+ ENV PATH="/root/.cargo/bin:${PATH}"
+diff --git a/build-switch.sh b/build-switch.sh
+index cc2722da8cb..b0c296c5e37 100755
+--- a/build-switch.sh
++++ b/build-switch.sh
+@@ -22,11 +22,11 @@ run() { docker exec "$CONTAINER_NAME" bash -c "$1"; }
+ run '
+ mkdir -p /usr/local/libexec
+ cp /project/bindgen-switch-wrapper.sh /usr/local/libexec/bindgen
+-cp /project/rustc-switch-wrapper.sh /usr/local/libexec/rustc
++cp /project/rustc-switch-wrapper.sh /usr/local/libexec/rustc-switch
+ # bindgen-switch-wrapper.sh resolves the shim as $SCRIPT_DIR/bindgen-atomic-shim.h,
+ # so it has to live next to the installed wrapper.
+ cp /project/bindgen-atomic-shim.h /usr/local/libexec/bindgen-atomic-shim.h
+-chmod +x /usr/local/libexec/bindgen /usr/local/libexec/rustc
++chmod +x /usr/local/libexec/bindgen /usr/local/libexec/rustc-switch
+ '
+ 
+ # Preserve the Meson path recorded in build.ninja for later regeneration.
+@@ -99,7 +99,7 @@ export PATH="/usr/local/libexec:/project/builddir-native/src/compiler/clc:/proje
+ cd /project && meson setup builddir-switch --wipe \
+     --cross-file switch_cross_file.txt \
+     --buildtype=release \
+-    -Doptimization=1 \
++    -Doptimization=2 \
+     -Db_lto=false \
+     -Db_ndebug=true \
+     -Dvulkan-drivers=nouveau \
+diff --git a/rustc-switch-wrapper.sh b/rustc-switch-wrapper.sh
+index 008e20db5cb..7daa04a4f38 100755
+--- a/rustc-switch-wrapper.sh
++++ b/rustc-switch-wrapper.sh
+@@ -10,7 +10,7 @@ if [ "$SCRIPT_DIR" = "$0" ]; then
+     SCRIPT_DIR=.
+ fi
+ 
+-RUST_TARGET=${MESA_SWITCH_RUST_TARGET:-}
++RUST_TARGET=${MESA_SWITCH_RUST_TARGET:-aarch64-unknown-linux-gnu}
+ 
+ if [ -n "${MESA_SWITCH_RUSTC:-}" ]; then
+     RUSTC_BIN="$MESA_SWITCH_RUSTC"
+diff --git a/switch_cross_file.txt b/switch_cross_file.txt
+index f205613999b..665310fda8c 100644
+--- a/switch_cross_file.txt
++++ b/switch_cross_file.txt
+@@ -4,7 +4,7 @@ cpp = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++'
+ ar = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-gcc-ar'
+ strip = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-strip'
+ pkg-config = '/opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-pkg-config'
+-rust = '/usr/local/libexec/rustc'
++rust = '/usr/local/libexec/rustc-switch'
+ bindgen = '/usr/local/libexec/bindgen'
+ 
+ [built-in options]
