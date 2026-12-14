@@ -833,6 +833,72 @@ void EeScheduler::postEvent(EeEvent event)
     m_eventCv.notify_one();
 }
 
+namespace
+{
+    // STAR 2026-12-13 (a diagnostic). PS2X_CKPT_PC_HIST=1: once per second, the 12 guest PCs where checkpointDue's
+    // full path ran most, with their share of the full-path runs and of the EE cycles accounted there, and the $ra
+    // last seen at each. Finds the guest loop that eats the host's time while emulated time crawls (intro videos).
+    struct CheckpointPcHist
+    {
+        struct Entry
+        {
+            uint64_t hits = 0, cycles = 0;
+            uint32_t ra = 0;
+        };
+        bool enabled = []() { const char *v = std::getenv("PS2X_CKPT_PC_HIST"); return v && *v == '1'; }();
+        std::unordered_map<uint32_t, Entry> entries;
+        uint64_t hits = 0, cycles = 0;
+        // Why the full path ran / how the next deferral window ended: 0 host call (unused), 1 pending/stop, 2 deadline,
+        // 3 slice, 4 not due (window 0: GIF_STAT written), 5 not due (window 0: EE timer budget), 6 not due (window > 0)
+        uint64_t reasons[8] = {};
+        uint64_t limits[5] = {}, windows[5] = {}, behind[5] = {}; // which bound ended an open window, its sizes
+        std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+
+        void add(const R5900Context *ctx, uint64_t charged)
+        {
+            const uint32_t pc = ctx ? ctx->pc : 0u;
+            Entry &entry = entries[pc];
+            ++entry.hits;
+            entry.cycles += charged;
+            entry.ra = ctx ? GPR_U32(ctx, 31) : 0u;
+            ++hits;
+            cycles += charged;
+            if ((hits & 1023u) != 0u)
+                return;
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last < std::chrono::seconds(1))
+                return;
+            last = now;
+            std::vector<std::pair<uint32_t, Entry>> sorted(entries.begin(), entries.end());
+            const size_t count = std::min<size_t>(12u, sorted.size());
+            std::partial_sort(sorted.begin(), sorted.begin() + count, sorted.end(),
+                              [](const auto &a, const auto &b) { return a.second.hits > b.second.hits; });
+            std::fprintf(stderr, "[ckpt-pc] full=%llu cycles=%llu pcs=%zu why pending=%llu deadline=%llu slice=%llu "
+                                 "gifstat=%llu timer=%llu open=%llu\n", (unsigned long long)hits,
+                         (unsigned long long)cycles, entries.size(), (unsigned long long)reasons[1],
+                         (unsigned long long)reasons[2], (unsigned long long)reasons[3], (unsigned long long)reasons[4],
+                         (unsigned long long)reasons[5], (unsigned long long)reasons[6]);
+            static const char *const kLimitNames[5] = {"256", "deadline", "slice", "pacing", "eetimer"};
+            for (int i = 0; i < 5; ++i)
+                if (limits[i] != 0u)
+                    std::fprintf(stderr, "[ckpt-pc]   window by %s: %llu, avg %llu cycles, behind %llu\n", kLimitNames[i],
+                                 (unsigned long long)limits[i], (unsigned long long)(windows[i] / limits[i]),
+                                 (unsigned long long)behind[i]);
+            std::fill(std::begin(limits), std::end(limits), 0u);
+            std::fill(std::begin(windows), std::end(windows), 0u);
+            std::fill(std::begin(behind), std::end(behind), 0u);
+            std::fill(std::begin(reasons), std::end(reasons), 0u);
+            for (size_t i = 0; i < count; ++i)
+                std::fprintf(stderr, "[ckpt-pc]   pc=0x%06x hits=%5.1f%% cycles=%5.1f%% ra=0x%06x\n", sorted[i].first,
+                             100.0 * sorted[i].second.hits / hits, 100.0 * sorted[i].second.cycles / std::max<uint64_t>(1u, cycles),
+                             sorted[i].second.ra);
+            entries.clear();
+            hits = cycles = 0;
+        }
+    };
+    CheckpointPcHist g_ckptPcHist;
+}
+
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 {
     // PS2X_EE_DEFER_CYCLES (default 256; 0 = account at every checkpoint as before): the checkpoints of generated code
@@ -865,6 +931,8 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         return false;
     }
     t_onEeThread = true; // the full path runs before any deferral (g_deferUntil starts at 0)
+    if (g_ckptPcHist.enabled)
+        g_ckptPcHist.add(currentContext(), charge + g_ps2xEeDeferred);
     accountCycles(static_cast<uint32_t>(charge)); // also accounts g_ps2xEeDeferred
     const bool due = [this]() noexcept -> bool
     {
@@ -874,6 +942,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         if (m_checkpointPending.load(std::memory_order_acquire) ||
             m_stopRequested.load(std::memory_order_acquire))
         {
+            ++g_ckptPcHist.reasons[1];
             m_unwinding = true;
             return true;
         }
@@ -881,6 +950,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
         if (nextEventCycle != 0u && m_eeCycle >= nextEventCycle)
         {
+            ++g_ckptPcHist.reasons[2];
             m_checkpointPending.store(true, std::memory_order_release);
             m_unwinding = true;
             return true;
@@ -894,6 +964,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         const GuestThread *running = currentThread();
         if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
         {
+            ++g_ckptPcHist.reasons[3];
             m_rescheduleRequested = true;
             m_timeSliceExpired = true;
             m_unwinding = true;
@@ -907,18 +978,42 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
     {
         uint64_t until = m_eeCycle + static_cast<uint64_t>(g_deferCycles);
         const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
-        if (nextEventCycle != 0u)
-            until = std::min(until, nextEventCycle);
-        until = std::min(until, m_sliceEndCycle);
-        if (m_hostPacing)
-            until = std::min(until, m_pacingCheckCycle);
+        int limit = 0; // (PS2X_CKPT_PC_HIST) 0 the 256 cycles, 1 deadline, 2 slice, 3 pacing, 4 EE timer
+        if (nextEventCycle != 0u && nextEventCycle < until)
+            until = nextEventCycle, limit = 1;
+        if (m_sliceEndCycle < until)
+            until = m_sliceEndCycle, limit = 2;
+        if (m_hostPacing && m_pacingCheckCycle < until)
+            until = m_pacingCheckCycle, limit = 3;
         const PS2Memory &memory = m_runtime.memory();
+        int reason = 6;
         if (memory.m_gifStatWritten)
-            until = m_eeCycle;
+            until = m_eeCycle, reason = 4;
         else if (memory.m_eeTimerEventBudget > memory.m_eeTimerPendingCycles)
-            until = std::min(until, m_eeCycle + (memory.m_eeTimerEventBudget - memory.m_eeTimerPendingCycles));
+        {
+            // STAR 2026-12-13: with no EE timer interrupt armed the budget is UINT64_MAX and the sum wrapped below
+            // m_eeCycle: no checkpoint was ever deferred (intro videos: ~1.4M full checkpoints a second, the video at
+            // ~1/10 speed). Compared as distances now.
+            const uint64_t timerLeft = memory.m_eeTimerEventBudget - memory.m_eeTimerPendingCycles;
+            if (timerLeft < until - m_eeCycle)
+            {
+                const uint64_t timerUntil = m_eeCycle + timerLeft;
+                until = timerUntil, limit = 4;
+            }
+        }
         else
-            until = m_eeCycle;
+            until = m_eeCycle, reason = 5;
+        if (g_ckptPcHist.enabled)
+        {
+            ++g_ckptPcHist.reasons[reason];
+            if (reason == 6)
+            {
+                ++g_ckptPcHist.limits[limit];
+                g_ckptPcHist.windows[limit] += until > m_eeCycle ? until - m_eeCycle : 0u;
+                if (until < m_eeCycle)
+                    ++g_ckptPcHist.behind[limit];
+            }
+        }
         g_deferUntil = until;
     }
     else

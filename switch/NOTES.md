@@ -161,5 +161,16 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    That explains ~2x, not 10x: likely a guest loop waiting on something in RAM, each pass a checkpoint and little
    emulated time. Next: a guest-PC histogram at the checkpoints' full path (which guest loop), read that MPEG code, and
    skip the wait like INTC_STAT; then the decoder. The quick save state on the SD card is in an intro video.
+   Dec 13 evening: no single guest wait loop. Guest-PC histogram at checkpointDue's full path (PS2X_CKPT_PC_HIST=1,
+   also prints why each deferral window ended): ~1.4M full checkpoints/s at ~17 cycles each, spread over the MPEG
+   code. Cause: no EE timer interrupt is armed in the video, the timer budget is UINT64_MAX and m_eeCycle + budget
+   wrapped below m_eeCycle, so no checkpoint was ever deferred. Fixed (distances compared): ~130k full/s, windows 256
+   cycles, video 5.2 -> 6.9 fields/s (session-20261213-191125.log; 60 is full speed). Emulated EE still ~30M cycles/s,
+   game thread 97% busy, profile now flat: IPU decode ~17% (decode_macroblock 6.3, bit_peek 5.5, emit_rgb 3.0,
+   ipu_command 1.5), scheduler loop ~15% (run 4.5, processPendingEvents 4.6, dispatchGsInterrupt 2.2 + GS serials 1.9,
+   GuestThread hash find 1.7), callGuestFunction 4.4 + function lookups ~3, the SDK's MPEG/bit-reader guest code the
+   rest. Needs ~8x more: no one fix. Ideas: IPU decode on its own thread (the EE waits on it anyway?), why the
+   scheduler loop iterates so much in the video (PS2X_SCHED_STATS), dispatchGsInterrupt per pending event. The in-game
+   walk bench was not rerun (the SD quick state is in the video); the fix only changes runs with no EE timer interrupt.
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.
