@@ -143,10 +143,14 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    fewer on the VU thread; the PATH1 filter's in-place edit and before/extra packets need care).
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
-6. Intro videos play badly (not measured yet). Likely: ipu/ps2_ipu.c's IDCT (from the AC5 recomp) is the textbook
-   O(n^4) one in double precision, ~1,000 double multiply-adds per 8x8 block, ~6,700 blocks per full-screen frame:
-   probably tens of ms per picture on the A57. Fix: a fixed-point IDCT matching PCSX2's output (mpeg2dec style),
-   NEON for csc_pixel; then, if needed, the decode off the EE thread (it runs inside the IPU register writes) and an
-   .iso instead of the CHD (reads hitch). First: one profiled run with a save state in the intro.
+6. Intro videos: ~1/10 speed (session-20261213-175908.log, quick save state in an intro video; bench --bench 30, no
+   --walk): 13 fields per 2 s, each ~170 ms late, EE 98% busy, no disc/VU/sync time. Game-thread PCs: EE scheduler
+   bookkeeping ~45% (checkpointDue 8.5%, atomic loads ~13%, accountCycles 4.5%, processPendingEvents,
+   dispatchGsInterrupt, loadSharedVu0Random, the m_ioRegisters hash lookups, eeCheckpoint*), the IPU decoder ~19%
+   (bit_peek 6.1%, idct_8x8 5.7%, decode_macroblock ~5%, csc_pixel 3%, emit_rgb 1%), the rest the SDK's MPEG code
+   (_doMC, _sysbitFlush). Reading: the MPEG library polls IPU/DMA status while it waits, each poll a guest call +
+   checkpoints + hash lookup that moves emulated time a little: emulated time crawls. Plan: (1) a spin skip for those
+   polls (as the INTC_STAT one, d3af4d2): first a run logging which register is polled; (2) fixed-point IDCT, cheaper
+   bit reader, NEON CSC; (3) m_ioRegisters (full rebuild).
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.
