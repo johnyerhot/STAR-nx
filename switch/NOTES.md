@@ -143,5 +143,10 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    fewer on the VU thread; the PATH1 filter's in-place edit and before/extra packets need care).
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
+6. Intro videos play badly (not measured yet). Likely: ipu/ps2_ipu.c's IDCT (from the AC5 recomp) is the textbook
+   O(n^4) one in double precision, ~1,000 double multiply-adds per 8x8 block, ~6,700 blocks per full-screen frame:
+   probably tens of ms per picture on the A57. Fix: a fixed-point IDCT matching PCSX2's output (mpeg2dec style),
+   NEON for csc_pixel; then, if needed, the decode off the EE thread (it runs inside the IPU register writes) and an
+   .iso instead of the CHD (reads hitch). First: one profiled run with a save state in the intro.
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.
