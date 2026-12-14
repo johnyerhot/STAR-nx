@@ -2953,9 +2953,18 @@ void EeScheduler::processDueDeadlines()
                 // While the IPU decodes an FMV its commands run inside the EE's register writes (a full-picture CSC
                 // takes ~3 ms) and push vblanks past the 2 ms: the movie ran at ~82% speed. Then late vblanks catch up
                 // as in the synchronous mode (ps2_memory.cpp ps2xIpuActiveRecently, PS2X_IPU_CATCHUP=0 turns it off).
+                // PS2X_MTVU_CATCHUP_MS=<ms> (default 2): the jitter allowed. A 30 fps game whose first field of a
+                // frame runs a few ms long (a VU1 job longer than a field) has the second field to win it back; with
+                // 2 ms the rest was lost for good (STAR on the Switch at stock clock: ~3 ms per late field, 28.6 fps).
+                static const auto mtvuCatchUp = []
+                {
+                    const char *v = std::getenv("PS2X_MTVU_CATCHUP_MS");
+                    const double ms = v && *v ? std::clamp(std::atof(v), 0.0, 16.0) : 2.0;
+                    return std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(ms));
+                }();
                 const auto catchUp = ps2x::asyncvif::vblankWaitEnabled() && ps2x::asyncvif::active(m_runtime.memory()) &&
                                              !ps2xIpuActiveRecently()
-                                         ? std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(2))
+                                         ? mtvuCatchUp
                                          : std::chrono::duration_cast<std::chrono::steady_clock::duration>(kMaxVBlankCatchUpFields * vblankPeriod());
                 const auto hostStart = std::max(scheduled.hostDeadline, std::chrono::steady_clock::now() - catchUp);
                 // PS2X_PACING_STATS=1 (round 10): every 2 s, how late the vblanks fired against their host deadline, the

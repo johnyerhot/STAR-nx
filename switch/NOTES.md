@@ -69,6 +69,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | No frame_double scene walk while smooth motion is off (~8% of the VU thread) | 0dd46cf | stock 27.3 → 27.8 fps |
 | EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | 163bd10 | stock 27.8 → 28.2 fps (28.2, 28.2, 27.9 in three runs) |
 | Self loops skip the loop-top ready reads and the end-of-pass ready stores on the back edge (`VU1_RECOMP_LOOP_READY`, default on; 22 of 31 kept loops) | 6b616b0 | stock 28.41 → 28.69 fps (3 runs each, new save state); VU busy −2.4% |
+| Late vblanks catch up 10 ms instead of 2 (`PS2X_MTVU_CATCHUP_MS`, Switch default 10) | NEXT | stock 28.67 → 29.67 fps (6 ms: 29.50). Found with the MTVU trace: one field in ~6 has a ~19 ms VU1 job, its vblank ~5 ms late, 3 ms lost for good at 2 ms |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
@@ -106,7 +107,11 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Next steps
 
-0. **Plan as of 2026-12-13 (end of session).** At stock no thread is saturated (session-20261213-152117.log, 28.59
+0. **Done 2026-12-13 late: item 1 below found the missing fps** (vblank catch-up, 29.67 fps at stock). Trace how-to:
+   `--env PS2X_MTVU_TRACE=32 --env PS2X_MTVU_TRACE_LOG=1` (200k events, ~13 s, printed to the log). The dump is long:
+   the run froze at its exit when the dump was still going; let it finish (or end the bench later) and reset the
+   loader after. Left: the ~19 ms VU1 job itself (still over a field), smooth motion with the 10 ms catch-up untested.
+   0. **Plan as of 2026-12-13 (end of session).** At stock no thread is saturated (session-20261213-152117.log, 28.59
    fps): IOP 51%, VU1 44% (97% of its waits are for the next job), EE 42% (waits: vblank pacing 48%, yield 29%,
    `asyncvif::sync` on VU1 20%, ~11% of wall time), GS 39%, GIF 14%. About one field in 2 s is dropped, a few ms
    late: the serial chain EE -> VIF/VU1 -> GIF -> GS runs long in some frames, not a throughput limit. Order:

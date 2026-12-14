@@ -1649,7 +1649,16 @@ namespace ps2x::asyncvif
         records[index] = Record{us, arg, code, thread};
         if (written.fetch_add(1u, std::memory_order_acq_rel) + 1u != kCapacity)
             return;
-        if (FILE *out = std::fopen("mtvu_trace.txt", "w"))
+        // PS2X_MTVU_TRACE_LOG=1: to the log as "[mtvu-t] ..." lines instead (the Switch's network log; no file to fetch)
+        static const bool toLog = [] { const char *v = std::getenv("PS2X_MTVU_TRACE_LOG"); return v && *v == '1'; }();
+        if (toLog)
+        {
+            for (size_t i = 0; i < kCapacity; ++i)
+                std::fprintf(stderr, "[mtvu-t] %lld %c %x %c\n", static_cast<long long>(records[i].us), records[i].code,
+                             records[i].arg, records[i].thread);
+            std::fprintf(stderr, "[mtvu] trace written to the log\n");
+        }
+        else if (FILE *out = std::fopen("mtvu_trace.txt", "w"))
         {
             for (size_t i = 0; i < kCapacity; ++i)
                 std::fprintf(out, "%lld %c %x %c\n", static_cast<long long>(records[i].us), records[i].code, records[i].arg,

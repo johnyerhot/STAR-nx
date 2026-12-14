@@ -276,6 +276,11 @@ void userAppInit(void)
     // threads time. And, while the port is timed, the EE's sleeps per second in the log (its headroom).
     defaultEnv("PS2X_PACING_SPIN_US", "0");
     defaultEnv("PS2X_PACING_STATS", "1");
+    // A late vblank may catch up 10 ms instead of 2 (EeScheduler): at stock clock one field in ~6 has a VU1 job longer
+    // than a field and its vblank comes ~5 ms late; the frame's second field has the time to win that back (the game
+    // runs at 30). With 2 ms the rest was lost: 28.7 -> 29.7 fps (Dec 13). With smooth motion (60) on, watch for images
+    // shown twice and skipped (EeScheduler's comment); PS2X_MTVU_CATCHUP_MS=2 is the old way.
+    defaultEnv("PS2X_MTVU_CATCHUP_MS", "10");
     std::printf("[switch] STAR on Horizon: folder %s, disc image %s\n", kFolder,
                 std::getenv("STAR_ISO") ? std::getenv("STAR_ISO") : "(none: put a .chd or .iso next to STAR.nro)");
     // (the bench thread starts with the game's window, starSwitchWindowUp: this runs before the C++ constructors)
