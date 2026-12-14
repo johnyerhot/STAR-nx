@@ -1545,6 +1545,10 @@ int EeScheduler::changePriority(int id, int priority, bool interruptSafe, int &o
     return KE_OK;
 }
 
+// STAR 2026-12-14: the rotation spin skip while a movie plays (see rotateReadyQueue).
+static std::atomic<bool> g_rotateSpinSkipMovie{false};
+void ps2x_rotate_spin_skip_movie(bool on) { g_rotateSpinSkipMovie.store(on, std::memory_order_relaxed); }
+
 int EeScheduler::rotateReadyQueue(int priority, bool interruptSafe)
 {
     assertExecutor();
@@ -1565,7 +1569,10 @@ int EeScheduler::rotateReadyQueue(int priority, bool interruptSafe)
     // ~12% of full speed). A rotation that hands the EE to no other thread (no other ready thread at the caller's
     // priority but threads that yielded too within the last round, or another priority's queue: those never run
     // before the caller) counts; after a few in a row the EE's time jumps to the next due event. PS2X_ROTATE_SPIN_SKIP=1 turns it on (=2 also logs once a second).
-    static const int skipMode = [] { const char *v = std::getenv("PS2X_ROTATE_SPIN_SKIP"); return v ? std::atoi(v) : 0; }();
+    // STAR 2026-12-14: also on while a movie plays (ps2x_rotate_spin_skip_movie, from star/native_mpeg.cpp): without
+    // it the native decoder's movie still crawled at 12 fields a second, the feed loop spinning.
+    static const int skipEnv = [] { const char *v = std::getenv("PS2X_ROTATE_SPIN_SKIP"); return v ? std::atoi(v) : 0; }();
+    const int skipMode = skipEnv != 0 ? skipEnv : (g_rotateSpinSkipMovie.load(std::memory_order_relaxed) ? 1 : 0);
     bool lonely = true;
     if (self && self->currentPriority == priority)
     {

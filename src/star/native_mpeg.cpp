@@ -17,6 +17,10 @@
 // At the sequence end code the library's end flag (*(mp->sys)) is set: sceMpegIsEnd then ends the game's loop, which
 // calls sceMpegReset (0x109d70; hooked: the native decoder starts over).
 //
+// While a movie plays (from the first picture asked for to sceMpegReset) the scheduler's rotation spin skip is on:
+// the movie's feed loop and the other priority-1 threads only yield to each other while they wait for the next field,
+// and without the skip that held the movie to 12 fields a second (Dec 14).
+//
 // STAR_NATIVE_MPEG=1 turns it on.
 
 #include "star/native_mpeg.h"
@@ -33,6 +37,7 @@ extern "C"
 #include "mpeg2.h"
     uint32_t ps2_ipu_take(uint8_t *dst, uint32_t max); // runtime/ps2xRuntime/src/lib/ipu/ps2_ipu.c
 }
+void ps2x_rotate_spin_skip_movie(bool on); // runtime/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 
 namespace star
 {
@@ -171,6 +176,7 @@ namespace star
                 g_call.ra = getRegU32(ctx, 31);
                 g_call.sp = getRegU32(ctx, 29);
                 g_call.next = Next::Decode;
+                ps2x_rotate_spin_skip_movie(true);
                 putWord(rdram, word(rdram, g_call.mp + 0x40u), 0u); // the end flag (as _getpic clears it)
                 if ((g_call.buffer & 0x1FFFFFFu) + g_call.macroblocks * 1024u > PS2_RDRAM_SIZE)
                     g_call.macroblocks = 0;
@@ -237,6 +243,7 @@ namespace star
                         static_cast<unsigned long long>(g_pictures), static_cast<unsigned long long>(g_noData));
             g_pictures = g_noData = 0;
             g_call = Call{};
+            ps2x_rotate_spin_skip_movie(false);
             g_reset(rdram, ctx, runtime);
         }
     }

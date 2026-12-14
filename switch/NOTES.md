@@ -146,8 +146,9 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 6. **Intro videos: solved 2026-12-14 (a9551d7, default on the Switch).** sceMpegGetPicture is replaced by libmpeg2
    0.5.1 (thirdparty/libmpeg2, src/star/native_mpeg.cpp; output identical to the game's decoder on a PC). Opening
    movie from boot: 60 fields/s (was 16.2), EE ~53-65% busy, smooth picture and good audio (user), all 2265 pictures,
-   the change to the title screen fine (session-20261214-083759.log). Run with PS2X_ROTATE_SPIN_SKIP=1; not yet tried
-   without it, nor PROLOGUE/ENDING. STAR_NATIVE_MPEG=0 brings back the emulated decoder. History below.
+   the change to the title screen fine (session-20261214-083759.log). Needs the rotation spin skip: without it 12 fields/s
+   (EE 99%); native_mpeg.cpp turns it on while a movie plays (Dec 14: 60 fields/s with no options,
+   session-20261214-101326.log). PROLOGUE/ENDING not tried yet. STAR_NATIVE_MPEG=0 brings back the emulated decoder. History below.
    Old: ~1/10 speed (session-20261213-175908.log, quick save state in an intro video; bench --bench 30, no
    --walk): 13 fields per 2 s, each ~170 ms late, EE 98% busy, no disc/VU/sync time. Game-thread PCs: EE scheduler
    bookkeeping ~45% (checkpointDue 8.5%, atomic loads ~13%, accountCycles 4.5%, processPendingEvents,

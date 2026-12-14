@@ -100,8 +100,8 @@ environment variables: their Switch defaults are set in `switch/star_switch.cpp`
 sets them for a test run. A few:
 
 - `STAR_NATIVE_MPEG=0`: decode the movies the PS2 way, on the emulated IPU (slow; for comparison).
-- `PS2X_ROTATE_SPIN_SKIP=1`: skip threads that only yield to each other (helps the movies' audio thread; being
-  tested, off by default).
+- `PS2X_ROTATE_SPIN_SKIP=1`: skip the time threads spend only yielding to each other, everywhere (it is always on
+  while a movie plays; in gameplay it is being tested).
 - `netlog.txt` in the folder, holding `<PC address>:<port>`: the log goes over the network to a listener there
   (`nc -lk <port> > star.log`) instead of `logs/play_last.log` on the SD card.
 
