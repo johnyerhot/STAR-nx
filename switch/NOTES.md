@@ -201,5 +201,11 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    Next: (a) gameplay check with the skip on (does anything in-game rotate? needs an in-game quick state) and make it
    the default; (b) does the picture move now (user to watch); (c) the IPU decoder: bit reader, macroblock decode,
    NEON CSC/emit_rgb.
+   Dec 13 night, the frozen movie picture: NOT a GS/NVK bug. PS2X_GS_UPLOAD_LOG=<s>:<lines> (new, one line per field:
+   host->local transfers, distinct data hashes, a fingerprint) shows every picture reaching the GS whole and different
+   (1120 16x16 macroblocks to dbp 0x1180, 640x448; DISPFB2 flips 0x1400/0x1446), and the user saw the movie move from
+   a normal start (New Game). Only after loading a state saved mid-movie does the screen keep the restored picture
+   (minor; save states in movies). PS2X_PCSX2_TEXTURE_PRELOADING=0 made no difference. bench.py --load-at -1: no state
+   load (from the boot; 78 s did not reach a movie, the title screen idles).
 4. Not CPU: Switch controls for the hotkeys (F2 menu); an .iso from the user (CHD reads hitch 30–80 ms).
 5. The user declined trying the 4th core (forwarder / core 3) for now.

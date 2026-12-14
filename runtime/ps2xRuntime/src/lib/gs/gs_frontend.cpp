@@ -237,6 +237,77 @@ namespace
         std::fprintf(file, "T dir=%u src=%x/%u/%02x dst=%x/%u/%02x ss=%u,%u ds=%u,%u size=%ux%u\n",
                      dir, b.sbp, b.sbw, b.spsm, b.dbp, b.dbw, b.dpsm, pos.ssax, pos.ssay, pos.dsax, pos.dsay, reg.rrw, reg.rrh);
     }
+
+    // STAR (Switch port; a diagnostic). PS2X_GS_UPLOAD_LOG=<seconds>:<lines>: from <seconds> after the start, one line
+    // per field with host -> local transfers (TRXDIR 0): how many, their bytes, how many different data hashes
+    // (FNV-1a of each transfer), the destinations seen and a fingerprint of all of them (the sum of the hashes): are
+    // the movie's pictures different ones?
+    struct UploadLog
+    {
+        double seconds = 0.0;
+        int lines = 0;
+        int written = 0;
+        bool open = false;
+        uint64_t hash = 0, bytes = 0;
+        uint64_t tick = UINT64_MAX, count = 0, fieldBytes = 0, sum = 0;
+        uint32_t dbp[4] = {}, dbps = 0;
+        std::vector<uint64_t> hashes;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        UploadLog()
+        {
+            if (const char *v = std::getenv("PS2X_GS_UPLOAD_LOG"))
+                if (std::sscanf(v, "%lf:%d", &seconds, &lines) != 2)
+                    lines = 0;
+        }
+        bool active()
+        {
+            return lines > 0 && written < lines &&
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() >= seconds;
+        }
+        void finish()
+        {
+            if (!open)
+                return;
+            open = false;
+            ++count;
+            fieldBytes += bytes;
+            sum += hash;
+            if (hashes.size() < 4096u && std::find(hashes.begin(), hashes.end(), hash) == hashes.end())
+                hashes.push_back(hash);
+        }
+        void begin(uint64_t nowTick, uint32_t destination)
+        {
+            if (nowTick != tick)
+            {
+                if (tick != UINT64_MAX && count != 0u && written < lines)
+                {
+                    ++written;
+                    std::fprintf(stderr, "[gs-upload] tick=%llu transfers %llu bytes %llu distinct %zu dbp", (unsigned long long)tick,
+                                 (unsigned long long)count, (unsigned long long)fieldBytes, hashes.size());
+                    for (uint32_t i = 0; i < dbps; ++i)
+                        std::fprintf(stderr, " 0x%x", dbp[i]);
+                    std::fprintf(stderr, " fingerprint %016llx\n", (unsigned long long)sum);
+                }
+                tick = nowTick;
+                count = fieldBytes = sum = 0;
+                dbps = 0;
+                hashes.clear();
+            }
+            bool seen = false;
+            for (uint32_t i = 0; i < dbps; ++i)
+                seen = seen || dbp[i] == destination;
+            if (!seen && dbps < 4u)
+                dbp[dbps++] = destination;
+            open = true;
+            hash = 1469598103934665603ull;
+            bytes = 0;
+        }
+    };
+    UploadLog &uploadLog()
+    {
+        static UploadLog log;
+        return log;
+    }
 }
 
 namespace
@@ -1846,6 +1917,12 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         m_trxdir = static_cast<uint32_t>(value & 0x3);
         if (std::FILE *trace = gsTraceFile(m_privRegs))
             traceTransfer(trace, m_bitbltbuf, m_trxpos, m_trxreg, m_trxdir);
+        if (UploadLog &up = uploadLog(); up.lines > 0)
+        {
+            up.finish();
+            if (m_trxdir == 0u && up.active())
+                up.begin(m_privRegs ? m_privRegs->vsyncTick.load() : 0ull, m_bitbltbuf.dbp);
+        }
         // PS2X_GS_DOWNLOAD_LOG=1: log every local->host (TRXDIR=1) transfer with the field it happened in.
         static const bool downloadLog = [] { const char *v = std::getenv("PS2X_GS_DOWNLOAD_LOG"); return v && *v == '1'; }();
         if (m_trxdir == 1u)
@@ -2114,6 +2191,12 @@ void GS::vertexKick(bool drawing)
 
 void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
 {
+    if (UploadLog &up = uploadLog(); up.open)
+    {
+        for (uint32_t i = 0; i < sizeBytes; ++i)
+            up.hash = (up.hash ^ data[i]) * 1099511628211ull;
+        up.bytes += sizeBytes;
+    }
     if (std::FILE *trace = gsTraceFile(m_privRegs))
     {
         std::fprintf(trace, "I %u ", sizeBytes);

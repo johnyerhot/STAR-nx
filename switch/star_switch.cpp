@@ -51,7 +51,8 @@ namespace
 
     // Remote test runs (star-loader.nro, switch/README.md): arguments for this file, taken out before main() sees them.
     //   --bench <s>    load the quick save state, settle, measure <s> seconds, report, quit
-    //   --load-at <s>  when the state is loaded (default 20 s after the start: the title menu is up)
+    //   --load-at <s>  when the state is loaded (default 20 s after the start: the title menu is up); -1: never (the
+    //                  run from the boot: the logos and the opening movie)
     //   --walk         walk forward and back (left stick) while measuring
     //   --return <nro> start that .nro when STAR ends (the loader)
     //   --env N=V      an environment setting for this run (before the Switch defaults below, so it wins)
@@ -110,9 +111,12 @@ namespace
     {
         std::printf("[bench] %d s, the state loaded at %d s, settling 8 s%s\n", g_benchSeconds, g_benchLoadAt,
                     g_benchWalk ? ", walking" : "");
-        sleepSeconds(g_benchLoadAt);
-        std::printf("[bench] loading the quick save state\n");
-        ps2x::savestate::requestQuickLoad();
+        if (g_benchLoadAt >= 0)
+        {
+            sleepSeconds(g_benchLoadAt);
+            std::printf("[bench] loading the quick save state\n");
+            ps2x::savestate::requestQuickLoad();
+        }
         sleepSeconds(8);
         starProfReport("settling (discarded)");
         raylibNxBenchWalk(g_benchWalk);
