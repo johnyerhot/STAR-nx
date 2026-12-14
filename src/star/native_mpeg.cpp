@@ -14,6 +14,7 @@
 // the callback cannot be called from here: it is jumped to with ra = 0x109c38 and the native state kept here; its
 // return enters this hook again, which goes on where it stopped. The same for the timestamp callback (once a picture,
 // it takes the picture's entry off the game's timestamp list) and the background one (audio) after each picture.
+// mp->frameCount is kept as the library keeps it (the game's skip check waits for picture 11).
 // At the sequence end code the library's end flag (*(mp->sys)) is set: sceMpegIsEnd then ends the game's loop, which
 // calls sceMpegReset (0x109d70; hooked: the native decoder starts over).
 //
@@ -216,6 +217,9 @@ namespace star
                 {
                     if (g_call.macroblocks)
                         writePicture(rdram, info->display_fbuf, info->sequence->width, info->sequence->height);
+                    // mp->frameCount, as _decodeOrSkipFrame sets it: the movie's skip check (FUN_001ecab0) only
+                    // reads the pad from picture 11 on, so without it a movie could not be skipped
+                    putWord(rdram, g_call.mp + 8u, static_cast<uint32_t>(g_pictures));
                     ++g_pictures;
                     if (end)
                         putWord(rdram, word(rdram, g_call.mp + 0x40u), 1u);
