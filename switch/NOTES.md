@@ -56,6 +56,13 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   Kept-register rule relaxed (VU1_RECOMP_KEEP_STORED=0 off): a memory read of a written register is fine when the
   straight-line body stores the whole register there first (here the move at 0xF50, then the blend at 0xF90). Self
   loops keeping registers 31 -> 34, the boat loop among them: **24.92 fps**.
+- Boat save re-taken (Dec 14 ~20:40; the old one was lost): baseline with b487810 (both recompiler changes) **24.48
+  fps**, no movement; slow from the load to ~t=70 s. VU thread 74% busy, game thread waits 53% in asyncvif::sync;
+  block 0x99DDE20EF2124EE1 (vu1_part_0002.cpp, the same vertex program) 33% of the VU thread. Not comparable with the old boat numbers.
+  execLower was 12% of the VU thread, nearly all the loop's ESADD going through the interpreter's decode. vu1_recomp
+  now computes ESADD/ERSADD/ELENG/ERLENG in place from the normalized copy (interpreter's formula and order) and
+  queues it with efuQueue (commitEfu + queueP), no source write-back (VU1_RECOMP_EFU_NATIVE=0 off; 17 sites):
+  **26.28 fps** (was 24.48).
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 

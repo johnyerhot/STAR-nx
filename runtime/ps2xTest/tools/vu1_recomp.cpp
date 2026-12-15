@@ -472,6 +472,7 @@ namespace
         bool writesVf0 = false;
         bool generic = false;
         bool efu = false; // efuLower (gEfuSeg: may stand inside a segment)
+        bool native = false; // (efu) computed in place from the normalized copies: no source write-back
     };
 
     uint32_t firstComponent(uint32_t dest)
@@ -523,6 +524,23 @@ namespace
                     e.efu = true;
                     e.generic = false;
                     e.writesVf0 = false;
+                    // ESADD, ERSADD, ELENG, ERLENG (x, y, z of FS): computed here from the normalized copy, as the
+                    // interpreter does (same formula and order), and queued on P without the interpreter's decode
+                    // (execLower was 12% of the VU thread in the boat scene, nearly all this ESADD). VU1_RECOMP_EFU_NATIVE=0:
+                    // efuLower for all.
+                    static const bool native = [] { const char *v = std::getenv("VU1_RECOMP_EFU_NATIVE"); return !(v && *v == '0'); }();
+                    const uint32_t efuOp = (((lower >> 6) & 0x1Fu) << 2) | (lower & 3u);
+                    if (native && efuOp >= 0x70u && efuOp <= 0x73u)
+                    {
+                        static const char *const values[] = {"s", "s != 0.0f ? 1.0f / s : s", "std::sqrt(s)",
+                                                             "std::sqrt(s) != 0.0f ? 1.0f / std::sqrt(s) : 0.0f"};
+                        static const char *const latencies[] = {"11u", "18u", "18u", "24u"};
+                        e.native = true;
+                        e.code = "{ const __m128 es = " + normV(fs) +
+                                 "; const float ex = laneF<0u>(es), ey = laneF<1u>(es), ez = laneF<2u>(es); "
+                                 "const float s = ex * ex + ey * ey + ez * ez; efuQueue(vu, cyc, " +
+                                 values[efuOp - 0x70u] + ", " + latencies[efuOp - 0x70u] + "); }";
+                    }
                 }
             }
         };
@@ -1222,7 +1240,7 @@ namespace
             const std::string earlyUpper = upperFirst ? upperStore() : std::string();
             const LowerEmit low = d.iBit ? LowerEmit{} : lowerEmit(p.pc, d.lower, d.upper, branchViPtr);
             std::string lowerCode = low.code.empty() ? "" : "            " + low.code + "\n";
-            if (low.efu && known)
+            if (low.efu && !low.native && known)
             {
                 // efuLower reads its source from memory: the segment's current value goes there first
                 std::string sources;

@@ -4032,6 +4032,15 @@ struct VU1InterpreterAccess
         vu.execLower(lower, ctx.mem, kFastMemSize, *ctx.gs, ctx.memory, upper);
     }
 
+    // vu1_recomp's native ESADD... ERLENG (gEfuSeg): the value computed in the generated code, queued as efuLower's
+    // execLower would (the finished EFU results moved to P first, then queueP at this cycle).
+    static VU1_FORCE_INLINE void efuQueue(VU1Interpreter &vu, uint64_t cycle, float value, uint32_t latency)
+    {
+        vu.m_cycle = cycle;
+        commitEfu(vu, cycle);
+        vu.queueP(value, latency);
+    }
+
     static void genericLower(VU1Interpreter &vu, Vu1FastCtx &ctx, uint64_t cycle, uint32_t lower, uint32_t upper)
     {
         vu.m_cycle = cycle;
