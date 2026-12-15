@@ -742,7 +742,10 @@ namespace
             return {};
         }
 
-#if defined(PLATFORM_VITA)
+        // A path that starts with a device name (ux0:/..., sdmc:/...) is already absolute; std::filesystem there sees it
+        // as relative and would put the working folder in front (STAR on the Switch, 2026-12-15: the memory card at
+        // sdmc:/switch/STAR/sdmc:/switch/STAR/memcards, never created, so "no memory card" in the game).
+#if defined(PLATFORM_VITA) || defined(__SWITCH__)
         const std::string generic = path.generic_string();
         const std::size_t colon = generic.find(':');
         if (colon != std::string::npos && colon != 0u)

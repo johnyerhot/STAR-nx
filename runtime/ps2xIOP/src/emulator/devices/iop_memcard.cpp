@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <system_error>
 
 namespace ps2x::iop::detail
@@ -80,13 +82,19 @@ namespace ps2x::iop::detail
             for (uint64_t written = 0; written < kImageSize; written += blank.size())
                 created.write(reinterpret_cast<const char *>(blank.data()), static_cast<std::streamsize>(blank.size()));
             if (!created)
+            {
+                std::fprintf(stderr, "[SIO2] ERROR: cannot create the memory card %s (%s)\n", m_path.string().c_str(), std::strerror(errno));
                 return false;
+            }
+            std::fprintf(stderr, "[SIO2] memory card %s created (blank, unformatted)\n", m_path.string().c_str());
         }
         else if (std::filesystem::file_size(m_path, error) != kImageSize)
         {
             return false;
         }
         m_file.open(m_path, std::ios::binary | std::ios::in | std::ios::out);
+        if (!m_file.is_open())
+            std::fprintf(stderr, "[SIO2] ERROR: cannot open the memory card %s (%s)\n", m_path.string().c_str(), std::strerror(errno));
         return m_file.is_open();
     }
 
