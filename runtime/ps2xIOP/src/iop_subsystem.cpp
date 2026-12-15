@@ -351,8 +351,13 @@ namespace ps2x::iop
             // Every IOP interaction (RPC, SIF DMA, IOP memory) still joins and catches up first.
             if (busy.load(std::memory_order_acquire) && pendingEeCycles < kMaxAsyncLagEeCycles)
                 return;
-            join();
+            if (busy.load(std::memory_order_relaxed))
+                lagJoins.fetch_add(1u, std::memory_order_relaxed);
+            joinYield();
             postedEeCycles = pendingEeCycles;
+            postedMax = std::max(postedMax.load(std::memory_order_relaxed), postedEeCycles);
+            if (postedEeCycles >= 262144u)
+                bigPosts.fetch_add(1u, std::memory_order_relaxed);
             pendingEeCycles = 0u;
             if (!worker.joinable())
                 worker = std::thread([this] { workerLoop(); });
@@ -404,6 +409,70 @@ namespace ps2x::iop
             deferringHost.drain();
         }
 
+        // join(), but the running batch stops at its next slice and its rest goes back to the pending cycles: the IOP
+        // is then behind the EE by that much (as it is while a batch runs) instead of the EE waiting it out. For the
+        // calls that only need the IOP stopped (an RPC, the lag limit), not caught up. PS2X_IOP_YIELD=0: join.
+        void joinYield() noexcept
+        {
+            static const bool on = [] { const char *v = std::getenv("PS2X_IOP_YIELD"); return !(v && *v == '0'); }();
+            if (!on || !worker.joinable() || !busy.load(std::memory_order_acquire))
+            {
+                join();
+                return;
+            }
+            yieldRequested.store(true, std::memory_order_release);
+            join();
+            yieldRequested.store(false, std::memory_order_relaxed);
+            pendingEeCycles += leftoverEeCycles;
+            leftoverEeCycles = 0u;
+        }
+
+        // The worker, at the end of a batch: the writes queued meanwhile, then busy = false (under queuedMutex, so a
+        // queueWrite either lands before the check or sees busy == false and writes itself).
+        void finishBatch(std::memory_order order) noexcept
+        {
+            std::vector<QueuedWrite> writes;
+            for (;;)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(queuedMutex);
+                    if (queuedWrites.empty())
+                    {
+                        busy.store(false, order);
+                        return;
+                    }
+                    writes.swap(queuedWrites);
+                }
+                for (QueuedWrite &write : writes)
+                {
+                    if (write.eeCycles != 0u)
+                        emulator.runEeCycles(write.eeCycles);
+                    (void)emulator.writeMemory(write.address, write.bytes.data(), write.bytes.size());
+                }
+                writes.clear();
+            }
+        }
+
+        // The EE: a write to IOP memory while the worker runs a batch is queued behind it instead of waiting the batch
+        // out (SIF DMA, ~1900 a second in the Switch bench: the EE waited ~37% of the time). The IOP sees the bytes at
+        // the same point of its time as before: after the EE cycles that came before the write. PS2X_IOP_ASYNC_WRITES=0:
+        // join as before.
+        bool queueWrite(uint32_t address, const void *source, size_t size)
+        {
+            static const bool on = [] { const char *v = std::getenv("PS2X_IOP_ASYNC_WRITES"); return !(v && *v == '0'); }();
+            if (!on || !worker.joinable() || !busy.load(std::memory_order_acquire))
+                return false;
+            std::lock_guard<std::mutex> lock(queuedMutex);
+            if (!busy.load(std::memory_order_acquire))
+                return false;
+            const auto *bytes = static_cast<const uint8_t *>(source);
+            queuedWrites.push_back({pendingEeCycles, address, std::vector<uint8_t>(bytes, bytes + size)});
+            pendingEeCycles = 0u;
+            return true;
+        }
+
+        bool busyNow() const noexcept { return worker.joinable() && busy.load(std::memory_order_acquire); }
+
         void workerLoop()
         {
             t_onIopWorker = true;
@@ -421,7 +490,7 @@ namespace ps2x::iop
                         return;
                     runPostedBatch();
                     // Pairs with join(): either the EE sees busy == false, or we see it waiting and wake it.
-                    busy.store(false, std::memory_order_seq_cst);
+                    finishBatch(std::memory_order_seq_cst);
                     if (eeWaiting.load(std::memory_order_seq_cst))
                         WakeByAddressSingle(&busy);
                 }
@@ -451,7 +520,7 @@ namespace ps2x::iop
                     workerSleeping.store(false, std::memory_order_release);
                 }
                 runPostedBatch();
-                busy.store(false, std::memory_order_release);
+                finishBatch(std::memory_order_release);
             }
         }
 
@@ -472,7 +541,20 @@ namespace ps2x::iop
         void runPostedBatch()
         {
             const auto batchStart = std::chrono::steady_clock::now();
-            emulator.runEeCycles(postedEeCycles);
+            // STAR 2026-12-14: in slices, stopping early when the EE asks (joinYield): the rest goes back to the EE's
+            // pending cycles. Once a frame the EE skips to the vblank and hands over ~8.8M EE cycles at once (a whole
+            // frame of IOP time, SPU2 mixing included), and the frame's first RPC then waited all of it out: the EE
+            // waited ~35% of the time in the Switch bench while the IOP thread was idle half of it.
+            uint64_t left = postedEeCycles;
+            while (left != 0u)
+            {
+                const uint64_t step = std::min<uint64_t>(left, kYieldSliceEeCycles);
+                emulator.runEeCycles(step);
+                left -= step;
+                if (left != 0u && yieldRequested.load(std::memory_order_acquire))
+                    break;
+            }
+            leftoverEeCycles = left;
             const auto batchEnd = std::chrono::steady_clock::now();
             // PS2X_IOP_THREAD_STATS=1: batches per second, worker busy time and EE join wait, every 5 s.
             static const bool stats = [] { const char *v = std::getenv("PS2X_IOP_THREAD_STATS"); return v && *v == '1'; }();
@@ -491,6 +573,9 @@ namespace ps2x::iop
                                  batches / windowS, busyUs / (windowS * 1e4), busyUs / static_cast<double>(batches),
                                  joinWaitUs.exchange(0.0) / (windowS * 1e4), workerWakes.exchange(0u) / windowS,
                                  joinSleeps.exchange(0u) / windowS);
+                    std::fprintf(stderr, "[iop-thread] lag joins %.0f/s, posts >= 256k EE cycles %.0f/s, largest post %llu\n",
+                                 lagJoins.exchange(0u) / windowS, bigPosts.exchange(0u) / windowS,
+                                 static_cast<unsigned long long>(postedMax.exchange(0u)));
                     windowStart = batchEnd;
                     busyUs = 0.0;
                     batches = 0u;
@@ -555,12 +640,27 @@ namespace ps2x::iop
         uint64_t postedEeCycles = 0u;
         std::thread worker;
         std::atomic<bool> busy{false};
+        std::atomic<bool> yieldRequested{false}; // the EE: stop the batch at the next slice (joinYield)
+        uint64_t leftoverEeCycles = 0u;           // the worker: what it did not run of the batch (read after join)
+        static constexpr uint64_t kYieldSliceEeCycles = 131072u;
+        // STAR 2026-12-14: IOP memory writes the EE made while a batch ran (queueWrite), each with the EE cycles that
+        // came before it; the worker applies them in order after the batch and only then clears busy.
+        struct QueuedWrite
+        {
+            uint64_t eeCycles;
+            uint32_t address;
+            std::vector<uint8_t> bytes;
+        };
+        std::mutex queuedMutex;
+        std::vector<QueuedWrite> queuedWrites;
         std::atomic<bool> stopWorker{false};
         std::atomic<bool> workerSleeping{false};
         std::atomic<bool> eeWaiting{false};
         std::atomic<uint32_t> workerWakes{0u};
         std::atomic<uint32_t> joinSleeps{0u};
         std::atomic<double> joinWaitUs{0.0};
+        std::atomic<uint32_t> lagJoins{0u}, bigPosts{0u};
+        std::atomic<uint64_t> postedMax{0u}; // (stats)
         std::mutex wakeMutex;
         std::condition_variable wakeCv;
         detail::ServiceList coreServices;
@@ -668,7 +768,7 @@ namespace ps2x::iop
 
     RpcAbi IopSubsystem::selectRpcAbi(const RpcAbiRequest &request) const
     {
-        m_impl->join();
+        m_impl->joinYield();
         for (const auto &service : m_impl->coreServices)
         {
             if (service && m_impl->serviceActive(*service))
@@ -685,7 +785,7 @@ namespace ps2x::iop
 
     bool IopSubsystem::canBindRpc(uint32_t sid) const noexcept
     {
-        m_impl->join();
+        m_impl->joinYield();
         if (m_impl->routes.find(sid) != m_impl->routes.end())
         {
             return true;
@@ -699,7 +799,11 @@ namespace ps2x::iop
         // in the call (catching the IOP up + running the server), every 5 s.
         static const bool rpcStats = [] { const char *v = std::getenv("PS2X_IOP_RPC_STATS"); return v && *v == '1'; }();
         const auto statsStart = rpcStats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        m_impl->flushEeCycles();
+        // (with the IOP thread: stopped, not caught up; the cycles not yet run go to the worker with the next batch)
+        if (iopThreadEnabled())
+            m_impl->joinYield();
+        else
+            m_impl->flushEeCycles();
         const auto flushed = rpcStats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         const auto route = m_impl->routes.find(request.sid);
         detail::IopService *hle = route != m_impl->routes.end() ? route->second : nullptr;
@@ -741,6 +845,10 @@ namespace ps2x::iop
 
     void IopSubsystem::onSifTransfer(const SifTransfer &transfer)
     {
+        // STAR 2026-12-14: no service (nor the emulator's RPC bridge) does anything with a transfer; the copy itself is
+        // a writeMemory, queued behind a running batch. So with a batch running, nothing to wait for here.
+        if (m_impl->busyNow())
+            return;
         m_impl->flushEeCycles();
         for (auto &service : m_impl->coreServices)
         {
@@ -772,6 +880,10 @@ namespace ps2x::iop
 
     bool IopSubsystem::writeMemory(uint32_t address, const void *source, size_t size)
     {
+        if (!m_impl->emulator.isMemoryRange(address, size))
+            return false;
+        if (m_impl->queueWrite(address, source, size))
+            return true;
         m_impl->join();
         return m_impl->emulator.writeMemory(address, source, size);
     }
@@ -784,7 +896,8 @@ namespace ps2x::iop
 
     bool IopSubsystem::isMemoryRange(uint32_t address, size_t size) const
     {
-        m_impl->join();
+        // (no join: only the fixed IOP address map is looked at. STAR 2026-12-14: the join here was half the EE's
+        // wait for the IOP worker in the Switch bench, ~1900 a second, each waiting out a ~250 us batch.)
         return m_impl->emulator.isMemoryRange(address, size);
     }
 

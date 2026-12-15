@@ -32,6 +32,15 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   2 s). 25.43 fps (lend on) / 25.58 (PS2X_GS_LEND=0): no difference here. EE 97%; threads not saturated (game 62%,
   IOP 52%, VU 31%, GS 29%, GIF 11%); the game thread is ~38% in sched_yield (the profiler now walks past it to name
   the loop).
+- EE <-> IOP serialization (Dec 14, strafe state): the game thread's yields were joins on the IOP worker (EE join
+  wait ~37%, IOP worker busy ~47%: they took turns). Once a frame the EE skips to the vblank and hands the IOP
+  ~8.8M EE cycles at once (a frame of IOP time; posts >= 256k cycles 53/s), and the next RPC / SIF DMA waited it out.
+  Fixes (runtime/ps2xIOP/src/iop_subsystem.cpp): isMemoryRange no join (25.72); IOP memory writes queued behind a
+  running batch, applied in order with the EE cycles before them, onSifTransfer no wait while busy
+  (PS2X_IOP_ASYNC_WRITES=0 off): 26.75 / 27.13; batches run in 131k-cycle slices and an RPC / the lag limit stops
+  the batch at the next slice, the rest going back to pending (the IOP serves that RPC up to a frame behind in its
+  time; PS2X_IOP_YIELD=0 off): **29.45 fps**, EE join wait 4.5%. PS2X_IOP_THREAD_STATS now also prints lag joins
+  and big posts. Needs a listen (sound timing) and a play check (loads, CD streaming).
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
