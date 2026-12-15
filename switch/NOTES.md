@@ -71,6 +71,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   busy threads on three cores the VU thread lost its core now and then. Switch now defaults
   STAR_CORES=VUThread=-1:0x2C (any core, ahead of libnx's default 0x3B; STAR_CORES set by hand replaces it):
   **27.5 fps** (26.92, 27.08 with it set by hand; was 26.28).
+  Boat loop (0F10..0F98, a 19-pair vertex loop, ~27% of the VU thread) re-read nine ready cycles from memory on each
+  pass: the loop-ready skip was off because vf23.x is written at the pass's end (MADD, latency 4) and read at its top.
+  vu1_recomp now waits on the previous pass's write there (its cycle variable) and skips the rest
+  (VU1_RECOMP_LOOP_CARRY=0 off; 12 reads in 3 loops): **27.95 fps**, game sync wait 22.5% -> 18.5% of its waits.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 

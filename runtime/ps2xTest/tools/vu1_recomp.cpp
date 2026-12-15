@@ -878,6 +878,7 @@ namespace
         uint32_t selfLoops = 0u;
         uint32_t keptLoops = 0u;
         uint32_t readyLoops = 0u;
+        uint32_t carriedReads = 0u;
         uint32_t unobservedFmacs = 0u;
 
         bool inBlock(uint32_t pc) const
@@ -1042,7 +1043,7 @@ namespace
             {
                 if (list->empty())
                     continue;
-                out += list == &extTerms ? "        { /*ext*/ uint64_t r = cyc;" : "        { uint64_t r = cyc;";
+                out += list == &extTerms ? "        { /*ext" + num(k.pos) + "*/ uint64_t r = cyc;" : "        { uint64_t r = cyc;";
                 for (const std::string &term : *list)
                     out += " r = rmax(r, " + term + ");";
                 out += " cyc = r; }\n";
@@ -1581,6 +1582,12 @@ namespace
             // move from the end of each pass to the loop's exits.
             bool loopReady = gLoopReady && keepRegs &&
                              loopTail.find("Ready") == std::string::npos && loopTail.find("m_viBranchBackup") == std::string::npos;
+            // A register the body writes after the read and that may not be ready by the next pass's read (e.g. a
+            // vertex loop's last MADD read at its top): later passes wait on the previous pass's write, held in the
+            // position's cycle variable until this pass reaches it; the same value the ready store would have put in
+            // memory. VU1_RECOMP_LOOP_CARRY=0 off (such loops then read every ready cycle on each pass).
+            static const bool loopCarry = [] { const char *v = std::getenv("VU1_RECOMP_LOOP_CARRY"); return !(v && *v == '0'); }();
+            std::map<uint32_t, std::string> carried;
             for (const auto &[position, kind, reg, component] : k.externals)
             {
                 if (!loopReady)
@@ -1602,11 +1609,27 @@ namespace
                     write = it != k.acc.end() ? &it->second : nullptr;
                 }
                 if (write && write->second > k.pos - write->first + position)
-                    loopReady = false;
+                {
+                    if (loopCarry && write->first > position)
+                        carried[position] += " r = rmax(r, s" + k.id + "_" + num(write->first) + " + " + num(write->second) + "u);";
+                    else
+                        loopReady = false;
+                }
             }
             const std::string passVar = "lp" + hexPcId(start);
-            for (size_t at; (at = code.find("{ /*ext*/ ")) != std::string::npos;)
-                code.replace(at, 10u, loopReady ? "if (!" + passVar + ") { " : "{ ");
+            for (size_t at; (at = code.find("{ /*ext")) != std::string::npos;)
+            {
+                const size_t close = code.find("*/ ", at);
+                const uint32_t position = static_cast<uint32_t>(std::stoul(code.substr(at + 7u, close - at - 7u)));
+                code.replace(at, close + 3u - at, loopReady ? "if (!" + passVar + ") { " : "{ ");
+                const auto it = carried.find(position);
+                if (loopReady && it != carried.end())
+                {
+                    const size_t eol = code.find('\n', at);
+                    code.insert(eol + 1u, "        else { uint64_t r = cyc;" + it->second + " cyc = r; }\n");
+                    ++carriedReads;
+                }
+            }
             const bool passFlag = loopReady && !k.externals.empty();
             if (loopReady)
             {
@@ -2064,12 +2087,14 @@ namespace
             emitter.selfLoops = 0u;
             emitter.keptLoops = 0u;
             emitter.readyLoops = 0u;
+            emitter.carriedReads = 0u;
             for (const uint32_t segment : emitter.segs)
                 body += emitter.emitSegment(segment);
             stats["known segments"] += static_cast<uint32_t>(emitter.segs.size());
             stats["self-looping segments"] += emitter.selfLoops;
             stats["self loops keeping registers"] += emitter.keptLoops;
             stats["self loops skipping ready reads"] += emitter.readyLoops;
+            stats["loop-carried ready reads"] += emitter.carriedReads;
             stats["segment FMACs no reader sees"] += emitter.unobservedFmacs;
             emitter.unobservedFmacs = 0u;
             std::ostringstream out;
