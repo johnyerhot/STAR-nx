@@ -9,6 +9,11 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   game-over screen spoils the figure). Baseline, build 7f06f7d + `--back`: **26.43 / 26.57 / 26.73 fps** (avg 26.58),
   EE 94-97% for the first ~15 s, then 86-88% (sessions 20261214-154236/154420/154601). Handheld, CPU/GPU/memory
   1020/384/1331 MHz (the user's baseline from here on). Combat is much heavier than the old state (29.67): compare only runs on this state from here on.
+- SPU2 on the combat state (Dec 14): PS2X_AUDIO_OFF=1 29.45 fps (ceiling), PS2X_SPU2_REVERB=0 27.4. Of the 48 voices
+  ~42 are off with a pitch set and were stepped sample by sample (2M steps/s; ~4 voices sound). Off voices now move in
+  address words (skipOffVoice) and through a whole advanceTo batch at once: 26.6 -> 26.9/27.2 (words only) ->
+  **28.15** (batch; 1 run). IOP thread: mixCore 33% -> 12%; skipOffVoice 7.5% and the batch scan 6.3% left (batches
+  are short): next, catch off voices up only when something reads them.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 

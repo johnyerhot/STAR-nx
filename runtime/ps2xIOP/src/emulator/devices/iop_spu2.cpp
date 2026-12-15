@@ -539,6 +539,32 @@ namespace ps2x::iop::detail
             return;
         }
         static const bool statusLog = [] { const char *v = std::getenv("PS2X_SPU2_LOG"); return v && *v && *v != '0'; }();
+        // Off voices (no sound; in a fight ~42 of the 48) are moved through the whole batch here, at once, when no IRQ
+        // is armed: nothing reads their state inside a batch, and their pitch cannot change in one. Voices that go off
+        // during the batch are stepped sample by sample as before.
+        m_offAhead = {};
+        if (((reg(0x19Au) | reg(kCoreStride + 0x19Au)) & 0x40u) == 0u)
+            for (uint32_t core = 0u; core < kCores; ++core)
+                for (uint32_t index = 0u; index < kVoices; ++index)
+                {
+                    Voice &voice = m_voices[core][index];
+                    if (voice.phase != kPhaseOff)
+                        continue;
+                    const int64_t pitch = std::min<int32_t>(reg(core * kCoreStride + index * 0x10u + kParamPitch * 2u), kMaxPitch);
+                    if (pitch == 0)
+                        continue;
+                    m_offAhead[core] |= 1u << index;
+                    const int64_t total = voice.counter + pitch * static_cast<int64_t>(samples);
+                    if (total <= 0)
+                    {
+                        voice.counter = static_cast<int32_t>(total);
+                        continue;
+                    }
+                    const int64_t steps = (total - 1) / kPitchStep + 1;
+                    voice.counter = static_cast<int32_t>(total - steps * kPitchStep);
+                    for (int64_t left = steps; left > 0; left -= 0x40000000)
+                        skipOffVoice(core, index, static_cast<int32_t>(std::min<int64_t>(left, 0x40000000)));
+                }
         for (uint64_t sample = 0; sample < samples; ++sample)
         {
             // Every 5 s of SPU2 time (a plain sample counter: the old test on m_cycle, already advanced past the whole
@@ -682,8 +708,11 @@ namespace ps2x::iop::detail
         const uint32_t rightWetMask = reg(base + 0x194u) | (static_cast<uint32_t>(reg(base + 0x196u)) << 16u);
         std::array<int32_t, 2> output{};
         std::array<int32_t, 2> voiceWet{};
+        const uint32_t ahead = m_offAhead[core];
         for (uint32_t index = 0u; index < kVoices; ++index)
         {
+            if (ahead & (1u << index))
+                continue;
             const int32_t sample = runVoice(core, index);
             if (sample == 0)
                 continue;
@@ -928,6 +957,16 @@ namespace ps2x::iop::detail
         if (voice.phase != kPhaseOff)
             stepEnvelope(voice, adsr1, adsr2);
         voice.counter += pitch;
+        if (voice.phase == kPhaseOff && !m_voiceIrqArmed && voice.counter > 0)
+        {
+            // An off voice still moves through its data (its address and the end flag, which drivers wait for), but
+            // makes no sound: with no IRQ to check it moves in whole address words (2026-12-14: in a fight ~42 of the
+            // 48 voices are off with a pitch set; stepping them sample by sample was most of the mixer's time).
+            const int32_t steps = (voice.counter - 1) / kPitchStep + 1;
+            voice.counter -= steps * kPitchStep;
+            skipOffVoice(core, index, steps);
+            return 0;
+        }
         while (voice.counter > 0)
         {
             stepAddress(core, index);
@@ -1033,6 +1072,43 @@ namespace ps2x::iop::detail
             {
                 voice.envelope = 0;
                 voice.phase = kPhaseOff;
+            }
+        }
+    }
+
+    // stepAddress `steps` times for a voice that is off, with no IRQ armed (no decoding, no checks): the same address,
+    // block and end-flag changes, a whole address word (4 samples) at a time.
+    void IopSpu2::skipOffVoice(uint32_t core, uint32_t index, int32_t steps)
+    {
+        Voice &voice = m_voices[core][index];
+        while (steps > 0)
+        {
+            if (voice.sampleIndex >= kSamplesPerBlock)
+            {
+                const uint32_t block = voice.nextA & ~7u & kAddressMask;
+                voice.loopFlags = static_cast<uint8_t>(m_ram[block] >> 8);
+                if ((voice.loopFlags & kLoopStart) && !voice.manualLoop)
+                    voice.loopStartA = block;
+                voice.sampleIndex = 0u;
+                voice.nextA = (block + 1u) & kAddressMask;
+            }
+            const int32_t toWord = static_cast<int32_t>(4u - (voice.sampleIndex & 3u));
+            if (steps < toWord)
+            {
+                voice.sampleIndex += static_cast<uint32_t>(steps);
+                return;
+            }
+            voice.sampleIndex += static_cast<uint32_t>(toWord);
+            steps -= toWord;
+            voice.nextA = (voice.nextA + 1u) & kAddressMask;
+            if ((voice.nextA & 7u) != 0u)
+                continue;
+            if (voice.loopFlags & kLoopEnd)
+            {
+                m_endx[core] |= 1u << index;
+                voice.nextA = voice.loopStartA;
+                if (!(voice.loopFlags & kLoopRepeat))
+                    voice.envelope = 0;
             }
         }
     }

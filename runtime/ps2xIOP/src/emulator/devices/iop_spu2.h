@@ -129,6 +129,7 @@ namespace ps2x::iop::detail
         void keyOff(uint32_t core, uint32_t voice);
         int32_t runVoice(uint32_t core, uint32_t voice);
         void stepAddress(uint32_t core, uint32_t voice);
+        void skipOffVoice(uint32_t core, uint32_t voice, int32_t steps);
         void stepEnvelope(Voice &voice, uint16_t adsr1, uint16_t adsr2);
         void decodeBlock(uint32_t core, uint32_t voice, uint32_t address);
         std::array<int32_t, 2> mixCore(uint32_t core, const std::array<int32_t, 2> &external);
@@ -167,6 +168,7 @@ namespace ps2x::iop::detail
         uint64_t m_cycle = 0u;
         std::array<std::array<Decoder, kVoices>, kCores> m_decoders{};
         std::array<std::array<std::array<int16_t, 4>, kVoices>, kCores> m_interpolation{};
+        std::array<uint32_t, kCores> m_offAhead{}; // advanceTo: off voices already moved through the batch
         std::array<int16_t, 1024> m_audioBuffer{};
         size_t m_audioFrames = 0u;
         std::function<void(std::span<const int16_t>)> m_audioSink;
