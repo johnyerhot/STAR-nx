@@ -2,6 +2,7 @@
 #include "star/game_fixes.h"
 #include "star/bindings.h"
 #include "star/native_mpeg.h"
+#include "star/native_vu0.h"
 
 #include "ps2_runtime.h"
 #include "star/live_settings.h"
@@ -3341,6 +3342,7 @@ namespace star
         }
         if (installNativeMpeg(runtime))
             std::printf("[STAR] movies: native MPEG decode (STAR_NATIVE_MPEG=1)\n");
+        installNativeVu0(runtime);
         if (const char *dump = std::getenv("STAR_MPEG_DUMP"); dump && *dump)
         {
             for (const char *p = dump; *p;)
