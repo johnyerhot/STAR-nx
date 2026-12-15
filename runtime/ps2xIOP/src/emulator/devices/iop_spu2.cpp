@@ -860,11 +860,25 @@ namespace ps2x::iop::detail
             // COMB1 L/R, COMB2 L/R, SAME L/R src, DIFF L/R dst, COMB3 L/R, COMB4 L/R, DIFF L/R src, APF1 L/R dst,
             // APF2 L/R dst.
             auto areg = [&](uint32_t index) -> int64_t { return static_cast<int64_t>(pair(0x2E4u + 4u * index)); };
+            // (the offsets are within a buffer or two of rel: wrapped by adding or taking away the size instead of a
+            // 64-bit division, the same result; ~20 of them per step)
             auto addr = [&](int64_t offset) -> uint32_t
             {
-                int64_t a = (static_cast<int64_t>(rel) + offset) % static_cast<int64_t>(size);
-                if (a < 0)
-                    a += size;
+                int64_t a = static_cast<int64_t>(rel) + offset;
+                const int64_t n = static_cast<int64_t>(size);
+                if (a >= n || a < 0)
+                {
+                    if (a >= n && a < 4 * n)
+                        do a -= n; while (a >= n);
+                    else if (a < 0 && a > -4 * n)
+                        do a += n; while (a < 0);
+                    else
+                    {
+                        a %= n;
+                        if (a < 0)
+                            a += n;
+                    }
+                }
                 return (esa + static_cast<uint32_t>(a)) & kAddressMask;
             };
             auto rd = [&](int64_t offset) -> int32_t { return static_cast<int16_t>(m_ram[addr(offset)]); };

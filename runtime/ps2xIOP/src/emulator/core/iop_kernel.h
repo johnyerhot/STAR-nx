@@ -106,6 +106,7 @@ namespace ps2x::iop::detail
             {
                 const auto it = m_threads.find(current);
                 m_currentThread = it != m_threads.end() ? &it->second : nullptr;
+                m_threadListValid = false;
             }
         }
 
@@ -135,6 +136,22 @@ namespace ps2x::iop::detail
 
         IopMemory &m_memory;
         std::map<int, IopThread> m_threads;
+        // STAR 2026-12-15: m_threads' nodes in id order, for the loops that run every timeslice (beginNextReady and
+        // co.: walking the map was ~8% of the IOP thread in a heavy room). Rebuilt after any insert or erase (node
+        // addresses stay put otherwise).
+        mutable std::vector<IopThread *> m_threadList;
+        mutable bool m_threadListValid = false;
+        const std::vector<IopThread *> &threadList() const
+        {
+            if (!m_threadListValid)
+            {
+                m_threadList.clear();
+                for (auto &[id, thread] : const_cast<std::map<int, IopThread> &>(m_threads))
+                    m_threadList.push_back(&thread);
+                m_threadListValid = true;
+            }
+            return m_threadList;
+        }
         std::map<int, Semaphore> m_semaphores;
         std::map<int, EventFlag> m_eventFlags;
         uint32_t m_nextThreadId = 1;

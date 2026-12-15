@@ -31,6 +31,7 @@ namespace ps2x::iop::detail
     void IopKernel::reset()
     {
         m_threads.clear();
+        m_threadListValid = false;
         m_semaphores.clear();
         m_eventFlags.clear();
         m_nextThreadId = 1;
@@ -71,6 +72,7 @@ namespace ps2x::iop::detail
             }
             const int id = thread.id;
             m_threads.emplace(id, std::move(thread));
+            m_threadListValid = false;
             setV0(id);
             return true;
         }
@@ -86,6 +88,7 @@ namespace ps2x::iop::detail
             if (it->second.stackBase != 0u)
                 (void)m_memory.freeAllocation(it->second.stackBase);
             m_threads.erase(it);
+            m_threadListValid = false;
             setV0(0);
             return true;
         }
@@ -705,6 +708,7 @@ namespace ps2x::iop::detail
         thread.state = IopThreadState::Ready;
         const int id = thread.id;
         m_threads.emplace(id, std::move(thread));
+        m_threadListValid = false;
         return id;
     }
 
@@ -727,6 +731,7 @@ namespace ps2x::iop::detail
             if (it->second.stackBase != 0u)
                 (void)m_memory.freeAllocation(it->second.stackBase);
             m_threads.erase(it);
+            m_threadListValid = false;
         }
         return result;
     }
@@ -744,6 +749,7 @@ namespace ps2x::iop::detail
         thread.state = IopThreadState::Ready;
         const int id = thread.id;
         m_threads.insert_or_assign(id, std::move(thread));
+        m_threadListValid = false;
         return id;
     }
 
@@ -781,15 +787,16 @@ namespace ps2x::iop::detail
         if (it->second.stackBase != 0u)
             (void)m_memory.freeAllocation(it->second.stackBase);
         m_threads.erase(it);
+        m_threadListValid = false;
     }
 
     void IopKernel::yieldIfHigherPriorityReady(IopCpuState &cpu)
     {
         if (m_currentThread == nullptr || &cpu != &m_currentThread->cpu)
             return;
-        for (const auto &[id, thread] : m_threads)
+        for (const IopThread *thread : threadList())
         {
-            if (thread.state == IopThreadState::Ready && thread.priority < m_currentThread->priority)
+            if (thread->state == IopThreadState::Ready && thread->priority < m_currentThread->priority)
             {
                 cpu.yielded = true;
                 return;
@@ -833,12 +840,12 @@ namespace ps2x::iop::detail
     int32_t IopKernel::bestReadyPriority(uint64_t currentCycle) const
     {
         int32_t best = INT32_MAX;
-        for (const auto &[id, thread] : m_threads)
+        for (const IopThread *thread : threadList())
         {
-            const bool ready = thread.state == IopThreadState::Ready ||
-                               (thread.state == IopThreadState::Delay && thread.wakeCycle <= currentCycle);
-            if (ready && static_cast<int32_t>(thread.priority) < best)
-                best = static_cast<int32_t>(thread.priority);
+            const bool ready = thread->state == IopThreadState::Ready ||
+                               (thread->state == IopThreadState::Delay && thread->wakeCycle <= currentCycle);
+            if (ready && static_cast<int32_t>(thread->priority) < best)
+                best = static_cast<int32_t>(thread->priority);
         }
         return best;
     }
@@ -846,9 +853,9 @@ namespace ps2x::iop::detail
     int32_t IopKernel::bestReadyPriorityExcept(int id) const
     {
         int32_t best = INT32_MAX;
-        for (const auto &[tid, thread] : m_threads)
-            if (tid != id && thread.state == IopThreadState::Ready && static_cast<int32_t>(thread.priority) < best)
-                best = static_cast<int32_t>(thread.priority);
+        for (const IopThread *thread : threadList())
+            if (thread->id != id && thread->state == IopThreadState::Ready && static_cast<int32_t>(thread->priority) < best)
+                best = static_cast<int32_t>(thread->priority);
         return best;
     }
 
@@ -856,15 +863,15 @@ namespace ps2x::iop::detail
     {
         // One pass: wake expired delays and pick the best ready thread (called for every timeslice).
         IopThread *next = nullptr;
-        for (auto &[id, thread] : m_threads)
+        for (IopThread *thread : threadList())
         {
-            if (thread.state == IopThreadState::Delay && thread.wakeCycle <= currentCycle)
-                thread.state = IopThreadState::Ready;
-            if (thread.state != IopThreadState::Ready)
+            if (thread->state == IopThreadState::Delay && thread->wakeCycle <= currentCycle)
+                thread->state = IopThreadState::Ready;
+            if (thread->state != IopThreadState::Ready)
                 continue;
-            if (next == nullptr || thread.priority < next->priority ||
-                (thread.priority == next->priority && thread.id < next->id))
-                next = &thread;
+            if (next == nullptr || thread->priority < next->priority ||
+                (thread->priority == next->priority && thread->id < next->id))
+                next = thread;
         }
         if (next == nullptr)
             return nullptr;
@@ -929,10 +936,10 @@ namespace ps2x::iop::detail
     uint64_t IopKernel::nextWakeCycle(uint64_t fallback) const
     {
         uint64_t nextWake = fallback;
-        for (const auto &[id, thread] : m_threads)
+        for (const IopThread *thread : threadList())
         {
-            if (thread.state == IopThreadState::Delay)
-                nextWake = std::min(nextWake, thread.wakeCycle);
+            if (thread->state == IopThreadState::Delay)
+                nextWake = std::min(nextWake, thread->wakeCycle);
         }
         return nextWake;
     }
@@ -956,6 +963,11 @@ namespace ps2x::iop::detail
 
     void IopKernel::cleanupDeadThreads()
     {
+        bool dead = false;
+        for (const IopThread *thread : threadList())
+            dead = dead || thread->state == IopThreadState::Dead;
+        if (!dead)
+            return;
         for (auto thread = m_threads.begin(); thread != m_threads.end();)
         {
             if (thread->second.state != IopThreadState::Dead)
@@ -966,6 +978,7 @@ namespace ps2x::iop::detail
             if (thread->second.stackBase != 0u)
                 (void)m_memory.freeAllocation(thread->second.stackBase);
             thread = m_threads.erase(thread);
+            m_threadListValid = false;
         }
     }
 
