@@ -72,6 +72,7 @@ private:
         RawGif,
         VSync,
         GsReset,
+        Pad, // nothing: puts the next record's payload on a 16-byte boundary
     };
 
     void Enqueue(Op op, const void *payload, uint32_t size);

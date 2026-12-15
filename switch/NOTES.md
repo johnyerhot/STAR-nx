@@ -15,6 +15,13 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   **28.15 / 28.22 / 28.18 / 28.08** (batch; avg 28.16; the last two with the state loaded at 10 s, bench.py's default now).
   Steady part ~29 fps (57-59 flips/2 s); the first ~15 s after the load ~24. Batches: 12-19 samples per advanceTo. IOP thread: mixCore 33% -> 12%; skipOffVoice 7.5% and the batch scan 6.3% left (batches
   are short): next, catch off voices up only when something reads them.
+- Game thread on the combat state (Dec 14): it is ~63% busy, not the limit; most of its waiting is the pacing spin
+  (sched_yield) before the vblank. The limit is all five threads on three cores (~2.45 cores busy), so CPU saved on
+  any thread counts. Its memcpy (5.9%) is the VIF1 chain gather: ~70 MB/s, ~27 chains/s of ~2.6 MB in ~11k pieces
+  (a PS2X_COPY_STATS count, not kept); scratchpad DMA ~13 MB/s; GIF chains copy nothing. GS queue: raw GIF records
+  now start 16-byte aligned (an Op::Pad record before them), so the GS thread no longer copies each packet to an
+  aligned buffer for PCSX2's parser (half its memcpy): 28.3 fps (noise-level; kept). The GIF thread's own copy into
+  the queue (Enqueue, ~38% of that thread) is next to look at.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 

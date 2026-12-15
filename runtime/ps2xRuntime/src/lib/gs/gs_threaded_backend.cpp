@@ -275,7 +275,23 @@ void GSThreadedBackend::Enqueue(Op op, const void *payload, uint32_t size)
         m_open.insert(m_open.end(), record, record + used);
     }
     else
+    {
+        // STAR 2026-12-14: a raw GIF packet's bytes start on a 16-byte boundary of the chunk (a Pad record before it),
+        // so the GS thread hands them to PCSX2's parser where they are instead of copying them to an aligned buffer
+        // first (half the GS thread's memcpy in the Switch combat bench). Chunks are malloc'd: 16-byte aligned.
+        if (op == Op::RawGif)
+        {
+            size_t pad = (16u - (m_open.size() + 5u) % 16u) % 16u;
+            if (pad != 0u && pad < 5u)
+                pad += 16u;
+            if (pad != 0u)
+            {
+                static constexpr uint8_t kZeros[16] = {};
+                append(Op::Pad, kZeros, static_cast<uint32_t>(pad - 5u));
+            }
+        }
         append(op, payload, size);
+    }
     if (m_open.size() >= kPublishBytes)
         PublishLocked();
 }
@@ -582,6 +598,12 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
             // PCSX2's GIF parser loads whole qwords with aligned vector loads; the queue packs records at any byte.
             if ((reinterpret_cast<uintptr_t>(payload) & 15u) != 0u)
             {
+                static bool told = false;
+                if (!told)
+                {
+                    told = true;
+                    std::fprintf(stderr, "[gs] raw GIF payload not 16-byte aligned (chunk at %p): copying\n", static_cast<const void *>(data));
+                }
                 static thread_local std::vector<__m128> aligned;
                 aligned.resize((length + 15u) / 16u);
                 std::memcpy(aligned.data(), payload, length);
@@ -613,6 +635,8 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
             break;
         case Op::GsReset:
             m_inner->GsReset();
+            break;
+        case Op::Pad:
             break;
         }
     }
