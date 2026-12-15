@@ -1517,9 +1517,21 @@ namespace
             if (keepRegs)
             {
                 for (const uint32_t reg : view.vfWritten)
-                    if (!view.vfRawStored.count(reg) &&
-                        (code.find(memRaw(reg) + ")") != std::string::npos || code.find(memRaw(reg) + "[") != std::string::npos))
+                {
+                    if (view.vfRawStored.count(reg))
+                        continue;
+                    const size_t firstRead = std::min(code.find(memRaw(reg) + ")"), code.find(memRaw(reg) + "["));
+                    if (firstRead == std::string::npos)
+                        continue;
+                    // (STAR 2026-12-14) unless the pass stored the whole register there first (a move straight to
+                    // memory, then a partial write blending with it, as the boat scene's vertex loop does): the read
+                    // then sees this pass's value. The body is straight-line, so the first store comes first on every
+                    // pass. VU1_RECOMP_KEEP_STORED=0: any read stops it, as before.
+                    static const bool storedFirst = [] { const char *v = std::getenv("VU1_RECOMP_KEEP_STORED"); return !(v && *v == '0'); }();
+                    const size_t firstStore = code.find("_mm_storeu_ps(" + memRaw(reg) + ", ");
+                    if (!storedFirst || firstStore == std::string::npos || firstStore > firstRead)
                         keepRegs = false;
+                }
                 for (const uint32_t reg : view.viWritten)
                     if (code.find("vu.m_state.vi[" + num(reg) + "]") != std::string::npos)
                         keepRegs = false;

@@ -53,7 +53,9 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   (not WAITP) stand inside segments (sources written to memory first, the EFU-unit stall on its own line that a self
   loop never skips): the loop is one self-looping segment (37 self-looping segments, was 31). **23.93 fps**
   (was ~22.4). Retested the FRSQRTE rsqrt on top: 23.77, no gain again (the hot samples on its FSQRT/FDIV are skid).
-  Not a kept-register loop: the body reads vf[23] back from memory (blend at 0xF90).
+  Kept-register rule relaxed (VU1_RECOMP_KEEP_STORED=0 off): a memory read of a written register is fine when the
+  straight-line body stores the whole register there first (here the move at 0xF50, then the blend at 0xF90). Self
+  loops keeping registers 31 -> 34, the boat loop among them: **24.92 fps**.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
