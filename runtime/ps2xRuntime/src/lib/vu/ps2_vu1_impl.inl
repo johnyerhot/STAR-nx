@@ -2864,7 +2864,8 @@ struct VU1InterpreterAccess
     {
 #if defined(__aarch64__)
         const uint32x4_t weights = {8u, 4u, 2u, 1u};
-        return vaddvq_u32(vandq_u32(vshrq_n_u32(vreinterpretq_u32_f32(v), 31), weights));
+        // arithmetic shift: each lane all ones or zero, then its weight (a logical shift kept only w's bit)
+        return vaddvq_u32(vandq_u32(vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_f32(v), 31)), weights));
 #else
         return kRev4[_mm_movemask_ps(v)];
 #endif
