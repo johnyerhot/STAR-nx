@@ -88,6 +88,16 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   hitches. Default build: 29.77. Those hitches: a few 2 s windows with vblanks 30-48 ms late (spikes, not steady
   overruns). Tried: clamp raised to 50 and 25 ms catch-up: 29.63, no gain (reverted; the spikes are past 25 too).
   Next: what the spike frames are (PS2X_VBLANK_WAIT_LOG=1, or a trace started at ~20 s), and VU1 job headroom.
+- **Tunnel save (Dec 15): walls/floor missing at the screen's sides — fixed (e1a7337).** Not widescreen, not the
+  fast FMACs: the ARM64 `signBitsRev` (1179d74, Dec 13) dropped the MAC zero/sign bits of x, y and z in all
+  compiled FMACs. In the drawing program (image 39813c50, entry 04b0) SUB.x vf31, vf31, vf1 (1.0 - 1.0) at 0x1138
+  then gave no zero flag to FSAND at 0x1158, and the branch at 0x1168 skipped the triangles. Found with the new
+  verifier tools (1e35c1f): `--env PS2X_VU1_VERIFY=obs --env PS2X_VU1_VERIFY_BISECT=<entry> --env
+  PS2X_VU1_VERIFY_STEP=1` (bisect over interpreted pair ranges, then a pair-by-pair lockstep against the interpreter
+  that prints the first real divergence and the pending flag records); PS2X_VU1_INTERP_PCS=<entries> interprets
+  whole programs for a visual check. Tunnel walk (`--walk`, handheld): 29.97 fps. Any other x/y/z flag reader
+  (FMAND, FMEQ, branches on MAC/status) was wrong on the Switch before this too: other glitches since Dec 13 may be
+  the same bug.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
