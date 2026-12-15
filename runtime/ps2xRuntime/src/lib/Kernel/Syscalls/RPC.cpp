@@ -1,9 +1,12 @@
+#include <chrono>
 #include <mutex>
 #include <atomic>
 #include <unordered_map>
 #include "Common.h"
 #include "RPC.h"
 #include "../../ps2_iop_transport.h"
+
+void ps2xEeSkipToNextEvent() noexcept; // Kernel/EeScheduler.cpp (EE thread only; elsewhere it does nothing)
 
 namespace ps2_syscalls
 {
@@ -931,14 +934,38 @@ namespace ps2_syscalls
     void SifCheckStatRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         uint32_t clientPtr = getRegU32(ctx, 4);
-        std::lock_guard<std::mutex> lock(g_rpc_mutex);
-        auto it = g_rpc_clients.find(clientPtr);
-        if (it == g_rpc_clients.end())
+        bool busy = false;
         {
-            setReturnS32(ctx, 0);
+            std::lock_guard<std::mutex> lock(g_rpc_mutex);
+            auto it = g_rpc_clients.find(clientPtr);
+            busy = it != g_rpc_clients.end() && it->second.busy;
+        }
+        setReturnS32(ctx, busy ? 1 : 0);
+
+        // STAR (Switch port) 2026-12-15, as the INTC_STAT spin skip (EeScheduler::skipToNextEvent): the same RPC found
+        // busy again and again is a wait loop (libmc's sceMcSync while a save is written: the EE's time crawled at
+        // ~28% of full speed, the IOP that does the work waiting for it, a save took ~20 s). The EE's time then jumps
+        // to its next due event. PS2X_RPC_SPIN_SKIP=0: off.
+        static const bool skipEnabled = [] { const char *v = std::getenv("PS2X_RPC_SPIN_SKIP"); return !(v && *v == '0'); }();
+        // Only polls in a tight loop count (each within 1 ms of the last): not one look a frame by a game at work.
+        thread_local uint32_t spinClient = 0u;
+        thread_local uint32_t spinPolls = 0u;
+        thread_local std::chrono::steady_clock::time_point lastPoll{};
+        constexpr uint32_t kSpinPolls = 8u;
+        const auto now = std::chrono::steady_clock::now();
+        const bool tight = now - lastPoll < std::chrono::milliseconds(1);
+        lastPoll = now;
+        if (!busy || clientPtr != spinClient || !tight)
+        {
+            spinClient = busy ? clientPtr : 0u;
+            spinPolls = busy ? 1u : 0u;
             return;
         }
-        setReturnS32(ctx, it->second.busy ? 1 : 0);
+        if (skipEnabled && ++spinPolls >= kSpinPolls)
+        {
+            spinPolls = 0u;
+            ps2xEeSkipToNextEvent();
+        }
     }
 
     void SifSetRpcQueue(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
