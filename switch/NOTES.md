@@ -12,7 +12,8 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 - SPU2 on the combat state (Dec 14): PS2X_AUDIO_OFF=1 29.45 fps (ceiling), PS2X_SPU2_REVERB=0 27.4. Of the 48 voices
   ~42 are off with a pitch set and were stepped sample by sample (2M steps/s; ~4 voices sound). Off voices now move in
   address words (skipOffVoice) and through a whole advanceTo batch at once: 26.6 -> 26.9/27.2 (words only) ->
-  **28.15** (batch; 1 run). IOP thread: mixCore 33% -> 12%; skipOffVoice 7.5% and the batch scan 6.3% left (batches
+  **28.15 / 28.22 / 28.18 / 28.08** (batch; avg 28.16; the last two with the state loaded at 10 s, bench.py's default now).
+  Steady part ~29 fps (57-59 flips/2 s); the first ~15 s after the load ~24. Batches: 12-19 samples per advanceTo. IOP thread: mixCore 33% -> 12%; skipOffVoice 7.5% and the batch scan 6.3% left (batches
   are short): next, catch off voices up only when something reads them.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).

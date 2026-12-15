@@ -112,7 +112,7 @@ def main():
     p.add_argument('ip')
     p.add_argument('--nro', help='send this STAR.nro (default: run the one on the Switch)')
     p.add_argument('--bench', type=int, default=60)
-    p.add_argument('--load-at', type=int, default=20)
+    p.add_argument('--load-at', type=int, default=10)
     p.add_argument('--back', action='store_true', help='walk slowly back the whole time (half the left stick)')
     p.add_argument('--walk', action='store_true')
     p.add_argument('--press', action='append', type=int, default=[], metavar='S',
