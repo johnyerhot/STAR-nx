@@ -95,7 +95,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   verifier tools (1e35c1f): `--env PS2X_VU1_VERIFY=obs --env PS2X_VU1_VERIFY_BISECT=<entry> --env
   PS2X_VU1_VERIFY_STEP=1` (bisect over interpreted pair ranges, then a pair-by-pair lockstep against the interpreter
   that prints the first real divergence and the pending flag records); PS2X_VU1_INTERP_PCS=<entries> interprets
-  whole programs for a visual check. Tunnel walk (`--walk`, handheld): 29.97 fps. Any other x/y/z flag reader
+  whole programs for a visual check. Tunnel walk (`--walk`, handheld): 29.97 fps; user confirmed: no missing walls. Any other x/y/z flag reader
   (FMAND, FMEQ, branches on MAC/status) was wrong on the Switch before this too: other glitches since Dec 13 may be
   the same bug.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
