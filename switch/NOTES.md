@@ -84,7 +84,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   frame = 2.6 + 28.2 + 0.3 + 6.7 = 38 ms. With PS2X_MTVU_CATCHUP_MS=16 (the clamp) field 2 keeps its deadline
   (flip + 33.3) while the job ends by ~30.7 ms: 30 fps without a faster VU1. In a 30 fps game the late field-1
   vblank only shows the old image again. Tested: **29.8 fps** (60 flips in nearly every 2 s window); now the Switch
-  default (PS2X_MTVU_CATCHUP_MS=16). Needs a play check for smoothness.
+  default (PS2X_MTVU_CATCHUP_MS=16). User play check (Dec 15): audio fine, boat pretty smooth, one or two split-second
+  hitches. Default build: 29.77. Those hitches: a few 2 s windows with vblanks 30-48 ms late (spikes, not steady
+  overruns). Tried: clamp raised to 50 and 25 ms catch-up: 29.63, no gain (reverted; the spikes are past 25 too).
+  Next: what the spike frames are (PS2X_VBLANK_WAIT_LOG=1, or a trace started at ~20 s), and VU1 job headroom.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
