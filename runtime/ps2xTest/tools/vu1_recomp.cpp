@@ -80,6 +80,12 @@ namespace
     // - gLoopRegs: a segment that loops to itself keeps its registers in locals across passes and writes them back only
     //   when the loop is left (Emitter::segment). VU1_RECOMP_LOOP_REGS=0: write-back on every pass, as before.
     const bool gLoopRegs = [] { const char *v = std::getenv("VU1_RECOMP_LOOP_REGS"); return !(v && *v == '0'); }();
+    // - gEfuSeg: EFU operations (ESADD... EEXP, not WAITP) inside segments: their source registers are written to
+    //   memory first (efuLower reads VF there) and they stall on the EFU unit where they stand. They used to end the
+    //   segment, so a vertex loop with one (the boat scene's: ESADD in a 17-instruction loop, 39% of the VU thread on
+    //   the Switch, STAR 2026-12-14) ran as three pieces, every register stored and reloaded at each piece's edges.
+    //   VU1_RECOMP_EFU_SEG=0: end the segment as before.
+    const bool gEfuSeg = [] { const char *v = std::getenv("VU1_RECOMP_EFU_SEG"); return !(v && *v == '0'); }();
     // - gLoopReady: in such a loop (gLoopRegs), the back edge skips the ready-cycle reads at the loop top and the
     //   ready stores at its end when every one of those reads is known to pass on a second pass (Emitter::emitSegment);
     //   the stores run where control leaves the loop. VU1_RECOMP_LOOP_READY=0: off.
@@ -465,6 +471,7 @@ namespace
         std::string code;
         bool writesVf0 = false;
         bool generic = false;
+        bool efu = false; // efuLower (gEfuSeg: may stand inside a segment)
     };
 
     uint32_t firstComponent(uint32_t dest)
@@ -509,7 +516,15 @@ namespace
                 e.code += " syncAllNorm(vu, ctx);";
             // ESADD... EEXP (not WAITP, 0x7B): only P's pipeline, so none of genericLower's flag and store syncing.
             else if (((((lower >> 6) & 0x1Fu) << 2) | (lower & 3u)) != 0x7Bu)
+            {
                 e.code = "efuLower(vu, ctx, cyc, " + hx(lower) + ", " + hx(upper) + ");";
+                if (gEfuSeg)
+                {
+                    e.efu = true;
+                    e.generic = false;
+                    e.writesVf0 = false;
+                }
+            }
         };
         const auto viSet = [&](uint32_t reg, const std::string &value)
         {
@@ -868,10 +883,11 @@ namespace
             if (!p.d.iBit)
             {
                 const unsigned pipe = A::pipeline(p.d.lowerUsage);
-                if (pipe == A::kPipeXgkick || pipe == A::kPipeEfu || p.d.lowerUsage.waitP)
+                if (pipe == A::kPipeXgkick || p.d.lowerUsage.waitP)
                     return true;
                 const RegViewProbe probe;
-                if (lowerEmit(p.pc, p.d.lower, p.d.upper).generic)
+                const LowerEmit low = lowerEmit(p.pc, p.d.lower, p.d.upper);
+                if (low.generic || (pipe == A::kPipeEfu && !low.efu))
                     return true;
             }
             const RegViewProbe probe;
@@ -996,6 +1012,10 @@ namespace
                     k.fdivK = k.pos;
                 }
             }
+            // (gEfuSeg) an EFU operation waits for the unit where it stands; on its own line, never skipped by a self
+            // loop: the unit is busy from the last pass's operation
+            if (!d.iBit && A::pipeline(d.lowerUsage) == A::kPipeEfu && !d.lowerUsage.waitP)
+                terms.push_back("vu.m_efuResourceReady");
             k.bound += 1u + extra;
             k.off.push_back(static_cast<uint32_t>(k.bound - 1u));
             // The external reads go on a line of their own, marked for emitSegment (a self loop may skip them).
@@ -1202,6 +1222,18 @@ namespace
             const std::string earlyUpper = upperFirst ? upperStore() : std::string();
             const LowerEmit low = d.iBit ? LowerEmit{} : lowerEmit(p.pc, d.lower, d.upper, branchViPtr);
             std::string lowerCode = low.code.empty() ? "" : "            " + low.code + "\n";
+            if (low.efu && known)
+            {
+                // efuLower reads its source from memory: the segment's current value goes there first
+                std::string sources;
+                for (uint32_t index = 0; index < d.lowerUsage.vfReadCount; ++index)
+                {
+                    const uint32_t reg = d.lowerUsage.vfRead[index].reg;
+                    if (reg != 0u)
+                        sources += "_mm_storeu_ps(" + vfMem(reg) + ", " + rawV(reg) + "); ";
+                }
+                lowerCode = "            " + sources + low.code + "\n";
+            }
             if (d.iBit)
             {
                 uint32_t bits = d.lower;

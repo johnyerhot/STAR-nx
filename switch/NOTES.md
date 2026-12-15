@@ -47,6 +47,13 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   code, hot samples over ~40 KB), is 39% of the VU thread. Its hottest PCs sit on rsqrtOp's FDIV/FSQRT, but an
   FRSQRTE + Newton version gave 22.3 (no gain; reverted): skid. Hot samples land on far-branch targets: I-cache
   pressure from the block's size is the next suspect (A57 L1I 48 KB).
+  -Os for that file (85 -> 55 KB) gave 22.3 too: not I-cache. The real shape: the loop 0xF10..0xF98 (17 pairs,
+  ~90% of the block) ran as three pieces because the ESADD at 0xF30 (an EFU op) always ended a segment; each edge
+  stored/reloaded ~20 registers and redid the ready checks. vu1_recomp gEfuSeg (VU1_RECOMP_EFU_SEG=0 off): EFU ops
+  (not WAITP) stand inside segments (sources written to memory first, the EFU-unit stall on its own line that a self
+  loop never skips): the loop is one self-looping segment (37 self-looping segments, was 31). **23.93 fps**
+  (was ~22.4). Retested the FRSQRTE rsqrt on top: 23.77, no gain again (the hot samples on its FSQRT/FDIV are skid).
+  Not a kept-register loop: the body reads vf[23] back from memory (blend at 0xF90).
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
