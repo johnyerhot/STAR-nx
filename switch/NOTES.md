@@ -41,6 +41,12 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   the batch at the next slice, the rest going back to pending (the IOP serves that RPC up to a frame behind in its
   time; PS2X_IOP_YIELD=0 off): **29.45 fps**, EE join wait 4.5%. PS2X_IOP_THREAD_STATS now also prints lag joins
   and big posts. Needs a listen (sound timing) and a play check (loads, CD streaming).
+- Boat bench (Dec 14 ~19:20, user's new save: on a boat going down water, lots of effects; NO movement, plain
+  bench.py): **22.53 fps**; the slow part is ~50 s, then 30 again. VU1-bound: VU thread 74% busy, game thread waits
+  60% in asyncvif::sync; GS 26%, IOP 46%. One VU1 block, 0x8724A2B3A5BC150D (vu1_part_0002.cpp, pc 0xEC8.., 85 KB of
+  code, hot samples over ~40 KB), is 39% of the VU thread. Its hottest PCs sit on rsqrtOp's FDIV/FSQRT, but an
+  FRSQRTE + Newton version gave 22.3 (no gain; reverted): skid. Hot samples land on far-branch targets: I-cache
+  pressure from the block's size is the next suspect (A57 L1I 48 KB).
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
