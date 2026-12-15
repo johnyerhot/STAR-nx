@@ -1,3 +1,5 @@
+#include <chrono>
+#include <cstdio>
 // The raylib functions STAR's runtime calls, on libnx (Nintendo Switch homebrew). See switch/README.md.
 //
 // raylib has no Horizon port, and on the Switch STAR needs very little of it: PCSX2's GS presents straight to the
@@ -55,7 +57,7 @@ namespace
     bool g_minusCombo = false;     // a combination was used while Minus is held: its release is no Pause
     uint64_t g_pauseUntil = 0;     // the P key is down until this tick
     bool g_pausePressed = false, g_saveStatePressed = false, g_loadStatePressed = false; // taken by IsKeyPressed
-    std::atomic<int> g_benchWalk{0}; // star_switch.cpp's bench: 1 = the left stick forward 2 s, back 2 s; 2 = slowly back (half the stick); 3 = left 2 s, right 2 s
+    std::atomic<int> g_benchWalk{0}; // star_switch.cpp's bench: 1 = the left stick forward 2 s, back 2 s; 2 = slowly back (half the stick); 3 = left 2 s, right 2 s; 4 = turn slowly right/left 3 s each, a step forward and back
     std::atomic<uint64_t> g_benchButtons{0}; // star_switch.cpp's bench: buttons held down (--press)
 
     void padPoll()
@@ -82,9 +84,33 @@ namespace
         if (const int walk = g_benchWalk.load(std::memory_order_relaxed))
         {
             const int side = (armTicksToNs(now) / 2'000'000'000ull) % 2 ? -JOYSTICK_MAX : JOYSTICK_MAX;
-            g_sticks[0] = walk == 2   ? HidAnalogStickState{0, -JOYSTICK_MAX / 2}
-                          : walk == 3 ? HidAnalogStickState{side, 0}
-                                      : HidAnalogStickState{0, side};
+            if (walk == 5)
+            {
+                // input lag (bench --lag): 2 s still, turn right 1 s, 2 s still, turn left 1 s; each change logged with
+                // the steady clock the picture recorder stamps its pictures with (PS2X_PCSX2_RING list.txt "at")
+                const uint64_t at = (armTicksToNs(now) / 1'000'000ull) % 6000u;
+                const int phase = at < 2000 ? 0 : at < 3000 ? 1 : at < 5000 ? 2 : 3;
+                g_sticks[1] = phase == 1 ? HidAnalogStickState{JOYSTICK_MAX, 0} : phase == 3 ? HidAnalogStickState{-JOYSTICK_MAX, 0} : HidAnalogStickState{0, 0};
+                static int lastPhase = -1;
+                if (phase != lastPhase)
+                {
+                    lastPhase = phase;
+                    std::printf("[lag] input %s at %lld ns\n", phase == 1 ? "right" : phase == 3 ? "left" : "still",
+                                static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch()).count()));
+                }
+            }
+            else if (walk == 4)
+            {
+                // 8 s, back where it started: turn right slowly 3 s, left 3 s, a step forward 1 s, back 1 s
+                const uint64_t at = (armTicksToNs(now) / 1'000'000ull) % 8000u;
+                g_sticks[0] = at >= 7000 ? HidAnalogStickState{0, -JOYSTICK_MAX} : at >= 6000 ? HidAnalogStickState{0, JOYSTICK_MAX} : HidAnalogStickState{0, 0};
+                g_sticks[1] = at < 3000 ? HidAnalogStickState{JOYSTICK_MAX / 2, 0} : at < 6000 ? HidAnalogStickState{-JOYSTICK_MAX / 2, 0} : HidAnalogStickState{0, 0};
+            }
+            else
+                g_sticks[0] = walk == 2   ? HidAnalogStickState{0, -JOYSTICK_MAX / 2}
+                              : walk == 3 ? HidAnalogStickState{side, 0}
+                                          : HidAnalogStickState{0, side};
         }
         uint64_t game = (raw | g_benchButtons.load(std::memory_order_relaxed)) & ~static_cast<uint64_t>(HidNpadButton_Minus);
         if (raw & HidNpadButton_Minus)

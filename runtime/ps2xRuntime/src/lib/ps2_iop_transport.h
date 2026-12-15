@@ -51,6 +51,13 @@ public:
             runtime->m_iopSubsystem->flushPendingWork();
     }
 
+    // STAR 2026-12-15 (ps2x::pad::settleIop)
+    static void settle(PS2Runtime *runtime)
+    {
+        if (runtime && runtime->m_iopSubsystem)
+            runtime->m_iopSubsystem->settlePendingWork();
+    }
+
     static void reset(PS2Runtime *runtime)
     {
         if (runtime)

@@ -48,6 +48,9 @@ namespace ps2x::iop
         // commands). A save state calls it before it looks for a safe point and serializes the EE, so those effects
         // are part of the EE state that gets saved.
         void flushPendingWork();
+        // STAR 2026-12-15: the running batch stopped at its next slice and what it did to the EE side done, without the
+        // EE cycles not yet handed to it run here (those stay pending, as while a batch runs).
+        void settlePendingWork();
         // A NOWAIT RPC is still running on the IOP (memory card operation); states are not saved meanwhile.
         [[nodiscard]] bool hasPendingRpc();
         void saveState(ps2x::state::Writer &out);

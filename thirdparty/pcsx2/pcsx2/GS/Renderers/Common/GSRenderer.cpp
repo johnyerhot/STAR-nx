@@ -859,9 +859,9 @@ void GSRenderer::RingSaveIfAsked()
 		if (entry.tex->Save(folder + "/" + name))
 		{
 			if (list)
-				std::fprintf(list, "%s  %.1f ms before the newest; draws %.0f prims %.0f uploads %.0f copies %.0f passes %.0f barriers %.0f readbacks %.0f; frame buffer %.0fx%.0f\n",
+				std::fprintf(list, "%s  %.1f ms before the newest; draws %.0f prims %.0f uploads %.0f copies %.0f passes %.0f barriers %.0f readbacks %.0f; frame buffer %.0fx%.0f; at %lld ns\n",
 					name, static_cast<double>(newest - entry.time) / 1e6, entry.stats[0], entry.stats[1], entry.stats[2], entry.stats[3],
-					entry.stats[4], entry.stats[5], entry.stats[6], entry.stats[7], entry.stats[8]);
+					entry.stats[4], entry.stats[5], entry.stats[6], entry.stats[7], entry.stats[8], static_cast<long long>(entry.time));
 			written++;
 		}
 	}

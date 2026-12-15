@@ -40,7 +40,7 @@ void starProfStop();
 void starProfReport(const char *title);
 void starProfNameThread(Handle handle, const char *name);
 extern "C" void raylibNxRequestClose(bool fastExit); // raylib_nx.cpp
-extern "C" void raylibNxBenchWalk(int walk); // 0 still, 1 forward and back, 2 slowly back
+extern "C" void raylibNxBenchWalk(int walk); // 0 still, 1 forward and back, 2 slowly back, 3 strafe, 4 turn
 extern "C" void raylibNxBenchCircle(bool down);
 
 extern "C" int __system_argc; // libnx: what main() gets
@@ -85,6 +85,10 @@ namespace
                 g_benchWalk = 2;
             else if (arg == "--strafe")
                 g_benchWalk = 3;
+            else if (arg == "--turn")
+                g_benchWalk = 4;
+            else if (arg == "--lag")
+                g_benchWalk = 5;
             else if (arg == "--press" && hasValue)
                 g_benchPresses.push_back(std::atoi(__system_argv[++i]));
             else if (arg == "--return" && hasValue)
@@ -123,7 +127,7 @@ namespace
     void benchMain()
     {
         std::printf("[bench] %d s, the state loaded at %d s, settling 8 s%s\n", g_benchSeconds, g_benchLoadAt,
-                    g_benchWalk == 2 ? ", walking slowly back" : g_benchWalk ? ", walking" : "");
+                    g_benchWalk == 5 ? ", input lag turns" : g_benchWalk == 4 ? ", turning" : g_benchWalk == 2 ? ", walking slowly back" : g_benchWalk ? ", walking" : "");
         if (!g_benchPresses.empty())
             std::thread([] {
                 std::vector<int> at = g_benchPresses;

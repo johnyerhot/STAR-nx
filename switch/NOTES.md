@@ -145,6 +145,9 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   (fps right, profile names wrong). Copy prof_syms.txt along, or bench build-switch/bin/STAR.nro.
 - PC samples for one thread: `--env STAR_PROF_PCS=<thread name>`; map the addresses with
   `/opt/devkitpro/devkitA64/bin/aarch64-none-elf-addr2line -e build-switch/bin/STAR -i -s -a -f` (in the docker image).
+- Heavy room: `--turn` (turn right/left, step forward/back; 8 s loop) for fps, `--lag` (still / full right / still / full
+  left; prints `[lag] input ... at <ns>`) with the recorder for input-to-picture time: ring list.txt lines carry
+  `; at <ns> ns` on the same clock. Left turns measure cleaner than right (twice the picture change).
 - `PS2X_IOP_THREAD_LOG=1`: per-IOP-thread run and idle cycles.
 - PCSX2 GS options: `PS2X_PCSX2_<KEY>` (gs_pcsx2_backend.cpp `kOptions`).
 - Build: `sudo docker run --rm -v "$PWD":/w -v <nvk-sdk>:/nvk:ro -w /w devkitpro/devkita64
@@ -178,6 +181,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 | EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | 163bd10 | stock 27.8 → 28.2 fps (28.2, 28.2, 27.9 in three runs) |
 | Self loops skip the loop-top ready reads and the end-of-pass ready stores on the back edge (`VU1_RECOMP_LOOP_READY`, default on; 22 of 31 kept loops) | 6b616b0 | stock 28.41 → 28.69 fps (3 runs each, new save state); VU busy −2.4% |
 | Late vblanks catch up 10 ms instead of 2 (`PS2X_MTVU_CATCHUP_MS`, Switch default 10) | 873f175 | stock 28.67 → 29.67 fps (6 ms: 29.50). Found with the MTVU trace: one field in ~6 has a ~19 ms VU1 job, its vblank ~5 ms late, 3 ms lost for good at 2 ms |
+| Fresh pad at the usual pad read (`STAR_FRESH_PAD`, default on with late input): heavy scenes never pass the late-read gate, so the pad still came from PADMAN's last poll; now the IOP is settled (`ps2x::pad::settleIop`: its batch stopped and its DMA done, backlog not run) and the pad as it is now goes in libpad's buffer | (this) | heavy room (`turn.state`) left turns 183/187 → 137–180 ms input to picture; full catch-up there cost 3 fps, settle ~0 |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
 regenerate with `VU1_RECOMP_LIVE_FASTV=0`.

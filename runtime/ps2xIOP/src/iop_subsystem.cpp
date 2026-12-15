@@ -935,6 +935,11 @@ namespace ps2x::iop
         m_impl->flushEeCycles();
     }
 
+    void IopSubsystem::settlePendingWork()
+    {
+        m_impl->joinYield();
+    }
+
     bool IopSubsystem::hasPendingRpc()
     {
         m_impl->join();

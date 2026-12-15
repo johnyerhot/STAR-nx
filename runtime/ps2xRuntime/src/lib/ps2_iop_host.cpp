@@ -701,6 +701,11 @@ namespace ps2x::pad
         PS2IopTransport::catchUp(&runtime);
     }
 
+    void settleIop(PS2Runtime &runtime)
+    {
+        PS2IopTransport::settle(&runtime);
+    }
+
     bool hostPadState(uint32_t port, uint32_t slot, ps2x::iop::PadInputState &state)
     {
         state = ps2_host_input::padState(port, slot);

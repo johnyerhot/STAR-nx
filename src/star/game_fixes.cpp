@@ -769,7 +769,7 @@ namespace star
             uint64_t workCycles[64] = {};               // and EE cycles (from the vblank for a late read)
             uint32_t workCount = 0;
             int holdOff = 0;                            // frames read at the usual place
-            uint64_t waited = 0, usual = 0, misses = 0, fresh = 0; // (log)
+            uint64_t waited = 0, usual = 0, misses = 0, fresh = 0, freshUsual = 0; // (log)
             long long lastLog = 0;
         } g_lateIn;
 
@@ -929,6 +929,21 @@ namespace star
                         return;
                     }
                     ++l.usual;
+                    // STAR 2026-12-15: at the usual place too, the pad as it is now rather than PADMAN's last poll
+                    // (two to four fields old: 50 to 83 ms): step 2 of the late read without its wait, so it costs
+                    // nothing when the frame's work is too long for the late read (heavy scenes, where it never ran).
+                    // STAR_FRESH_PAD=0: PADMAN's data as before.
+                    static const bool fresh = [] { const char *v = std::getenv("STAR_FRESH_PAD"); return !(v && *v == '0'); }();
+                    if (fresh)
+                    {
+                        // the IOP settled, not caught up: in the heavy scenes this runs in it is far behind, and
+                        // running its backlog here cost 3 fps (26.4 to 23.1)
+                        ps2x::pad::settleIop(*runtime);
+                        for (uint32_t port = 0; port < 2u; ++port)
+                            l.differs[port] = putFreshPad(rdram, port);
+                        if (l.differs[0] >= 0)
+                            ++l.freshUsual;
+                    }
                 }
             }
             g_padUpdate(rdram, ctx, runtime); // nothing after the call
@@ -1042,9 +1057,9 @@ namespace star
                     if (now - l.lastLog > 1000000000ll)
                     {
                         l.lastLog = now;
-                        std::printf("[late] read late %llu (with the fresh pad %llu), at the usual place %llu, misses %llu; work %.1f ms %llu cycles, longest of the last 64 %.1f ms %llu cycles (a field %llu)%c",
+                        std::printf("[late] read late %llu (with the fresh pad %llu), at the usual place %llu (fresh %llu), misses %llu; work %.1f ms %llu cycles, longest of the last 64 %.1f ms %llu cycles (a field %llu)%c",
                                     static_cast<unsigned long long>(l.waited), static_cast<unsigned long long>(l.fresh),
-                                    static_cast<unsigned long long>(l.usual), static_cast<unsigned long long>(l.misses), ms,
+                                    static_cast<unsigned long long>(l.usual), static_cast<unsigned long long>(l.freshUsual), static_cast<unsigned long long>(l.misses), ms,
                                     static_cast<unsigned long long>(cycles), lateWorstWork(), static_cast<unsigned long long>(lateWorstCycles()),
                                     static_cast<unsigned long long>(scheduler.vblankPeriodCycles()), 10);
                     }
