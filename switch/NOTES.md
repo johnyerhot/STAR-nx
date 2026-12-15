@@ -133,6 +133,16 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   Thread load as docked (GS 40%, VU 46%, EE 43%); the vblanks come up to ~13 ms late, past the 10 ms catch-up
   (session-20261213-174933.log).
 
+- **Heavy room, Dec 15 evening (turn.state, `--turn`, handheld 1020):** baseline 25.47 / 25.83 / 25.67. Tried, no gain:
+  GameThread at priority 0x2C as well as VUThread (24.52; that run hung the loader at its exit); GSThread behind the
+  others (0x3D: 25.52); sharp shadows, shadows up close and shadow walls all off (25.87: the shadow work is not the
+  cost). The profiler now also prints each thread's real CPU time (`cpu N%`, the kernel's tick count): "samples running"
+  counts a thread that is ready but has no core. Real CPU: Game 80%, GS 71-74%, VU 65-67%, IOP 51-53%, GIF 5% (~2.78 of
+  3 cores). The game thread does ~31 ms of work per 39 ms frame and waits ~12% (VU at the vblank ~5%, IOP RPC ~2%):
+  30 fps needs ~15% less game-thread work. Its profile is flat: guest code ~55% (libvu0 sceVu0RotMatrixY/Z, MulMatrix,
+  ecossin, ApplyMatrix ~8% together), callGuestFunction ~4-7% (its function-table load misses; TLS read of the jump
+  serial), checkpoints ~5%, VIF1 chain gather memmove ~3%.
+
 ## Measuring
 
 - Bench: `python3 -I switch/bench.py <switch-ip> --nro build-switch/bin/STAR.nro --bench 60 --walk

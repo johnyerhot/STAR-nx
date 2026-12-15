@@ -39,6 +39,7 @@ namespace
         std::unordered_map<uint32_t, uint32_t> functions; // symbol index -> samples
         std::unordered_map<uint64_t, uint32_t> callers;   // (function << 32 | caller function) -> samples
         uint64_t blocked = 0;                             // samples waiting in the kernel
+        uint64_t cpuStart = 0;                            // the kernel's tick count for the thread at the window start
         std::unordered_map<uint32_t, uint32_t> blockedIn; // the first frame above the waiting that is not a lock or wait
     };
 
@@ -125,6 +126,14 @@ namespace
         std::printf("[prof] %zu symbols\n", g_symbols.size());
     }
 
+    uint64_t threadCpuTicks(Handle handle)
+    {
+        uint64_t ticks = 0;
+        if (handle == INVALID_HANDLE || R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, handle, UINT64_MAX)))
+            return 0;
+        return ticks;
+    }
+
     void report(double seconds, const char *title = nullptr)
     {
         mutexLock(&g_lock);
@@ -139,8 +148,12 @@ namespace
                 continue;
             std::vector<std::pair<uint32_t, uint32_t>> top(ts.functions.begin(), ts.functions.end());
             std::sort(top.begin(), top.end(), [](auto &a, auto &b) { return a.second > b.second; });
-            std::printf("[prof] thread %zu %s: %" PRIu64 " samples running, %" PRIu64 " waiting\n", t,
-                        ts.name.empty() ? "-" : ts.name.c_str(), ts.samples, ts.blocked);
+            // "running" counts a thread that is ready but has no core; cpu is the time it really ran (the kernel's count)
+            const uint64_t cpuNow = threadCpuTicks(ts.handle);
+            const double cpuPct = cpuNow >= ts.cpuStart && seconds > 0.0
+                                      ? 100.0 * armTicksToNs(cpuNow - ts.cpuStart) / (seconds * 1e9) : -1.0;
+            std::printf("[prof] thread %zu %s: %" PRIu64 " samples running, %" PRIu64 " waiting, cpu %.1f%%\n", t,
+                        ts.name.empty() ? "-" : ts.name.c_str(), ts.samples, ts.blocked, cpuPct);
             {
                 std::vector<std::pair<uint32_t, uint32_t>> waits(ts.blockedIn.begin(), ts.blockedIn.end());
                 std::sort(waits.begin(), waits.end(), [](auto &a, auto &b) { return a.second > b.second; });
@@ -181,6 +194,7 @@ namespace
                 ts.pcs.clear();
             }
             ts.samples = 0;
+            ts.cpuStart = threadCpuTicks(ts.handle);
             ts.functions.clear();
             ts.callers.clear();
             ts.blocked = 0;
