@@ -75,6 +75,15 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   pass: the loop-ready skip was off because vf23.x is written at the pass's end (MADD, latency 4) and read at its top.
   vu1_recomp now waits on the previous pass's write there (its cycle variable) and skips the rest
   (VU1_RECOMP_LOOP_CARRY=0 off; 12 reads in 3 loops): **27.95 fps**, game sync wait 22.5% -> 18.5% of its waits.
+  Tried, no gain (reverted): normalizeOperand/normalizeResult/DIV/RSQRT branch-free (mask arithmetic; plain selects
+  came back as branches): 27.53, VU thread +2%. The out-of-line common cases were predicted fine; the samples on
+  far-branch targets after FSQRT/FDIV are not branch cost.
+  Boat timeline (MTVU trace, 40-46 s, 27.2 fps run): one big VU1 job per frame, kicked 2.6 ms after the flip, runs
+  28.2 ms (wall, VU thread alone); the EE syncs on it from ~5 ms before its end. The field-1 vblank is held until
+  the job ends (fires 0.3 ms after it, ~14.4 ms late); the 10 ms catch-up then brings field 2 only 6.7 ms later:
+  frame = 2.6 + 28.2 + 0.3 + 6.7 = 38 ms. With PS2X_MTVU_CATCHUP_MS=16 (the clamp) field 2 keeps its deadline
+  (flip + 33.3) while the job ends by ~30.7 ms: 30 fps without a faster VU1. In a 30 fps game the late field-1
+  vblank only shows the old image again. To test.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
