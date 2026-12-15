@@ -63,6 +63,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   now computes ESADD/ERSADD/ELENG/ERLENG in place from the normalized copy (interpreter's formula and order) and
   queues it with efuQueue (commitEfu + queueP), no source write-back (VU1_RECOMP_EFU_NATIVE=0 off; 17 sites):
   **26.28 fps** (was 24.48).
+  Tried, no gain (reverted): stq skipping the XGKICK sync for stores outside the packet once its EOP tag is known
+  (25.6; the EOP tag is reached late, few stores qualify). Remaining VU thread (26.28 run): rsqrtOp 12% (skid,
+  replacing it gave nothing twice), stq 9%, FMACs 9%, normalizeResult 8%, rmax 5.5%, commitEfu 4.5%; boat block
+  47%, 0x18762BC77B2551D8 12.5%, 0x579C641A9C9A39D3 10%.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
