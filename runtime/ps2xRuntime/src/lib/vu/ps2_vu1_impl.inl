@@ -11,6 +11,7 @@
 #include "ps2_vu1_detail.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -2477,11 +2478,20 @@ struct Vu1NormShadow
 {
     const void *owner = nullptr;
     bool valid = false;
+    uint32_t epoch = 0u; // vuNormEpoch when it was filled
     alignas(16) float norm[33][4];
 };
 
 // (per thread since 2026-11-29: a frame's extra passes run VU1s of their own, runtime/ps2_pass_helpers.h)
 inline thread_local Vu1NormShadow vu1NormShadow;
+// Bumped when a VU's registers are replaced from outside (a save state loaded, on the game thread): every thread's
+// shadow is then rebuilt at its next compiled run. STAR 2026-12-15: VU1's shadow was never dropped on a state load
+// (and a flag cleared there would be the game thread's copy, not the VU worker's); the worker's compiled code went on
+// with the normalized registers of before the load. (Found while chasing the tunnel save's missing walls, which were
+// signBitsRev's instead.)
+inline std::atomic<uint32_t> vuNormEpoch{0u};
+// PS2X_VU1_VERIFY_BISECT (ps2_vu1_core.cpp): compiled code leaves the pairs in [lo, hi) to the interpreter
+inline thread_local uint32_t vu1InterpLo = 0u, vu1InterpHi = 0u;
 // VU0 micro mode runs compiled code too (game thread), with its own shadow: its registers are reloaded from the EE
 // context on every call, so it must never share or reuse VU1's.
 inline Vu1NormShadow vu0NormShadow;
@@ -2661,6 +2671,7 @@ struct VU1InterpreterAccess
                             vu.m_pendingHaltD, vu.m_pendingHaltT);
         if constexpr (Ar::kLoading)
         {
+            vuNormEpoch.fetch_add(1u, std::memory_order_release);
             if (vu.m_unit != VU1Interpreter::Unit::VU1)
             {
                 vu0NormShadow.valid = false;
@@ -4115,11 +4126,13 @@ struct VU1InterpreterAccess
         Vu1FastCtx ctx;
         Vu1NormShadow &normShadow = vu.m_unit == VU1Interpreter::Unit::VU1 ? vu1NormShadow : vu0NormShadow;
         ctx.norm = normShadow.norm;
-        if (!normShadow.valid || normShadow.owner != &vu)
+        const uint32_t epoch = vuNormEpoch.load(std::memory_order_acquire);
+        if (!normShadow.valid || normShadow.owner != &vu || normShadow.epoch != epoch)
         {
             syncAllNorm(vu, ctx);
             normShadow.owner = &vu;
             normShadow.valid = true;
+            normShadow.epoch = epoch;
         }
         ctx.cycle = vu.m_cycle;
         ctx.budget = args.budgetEnd;
@@ -4133,7 +4146,7 @@ struct VU1InterpreterAccess
         {
             const uint32_t pc = vu.m_state.pc;
             const uint32_t index = pc >> 3;
-            if ((pc & 7u) != 0u || index >= entries || table[index] == nullptr)
+            if ((pc & 7u) != 0u || index >= entries || table[index] == nullptr || pc - vu1InterpLo < vu1InterpHi - vu1InterpLo)
             {
                 result = StepResult::Fallback;
                 break;

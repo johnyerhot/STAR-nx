@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -1656,10 +1657,29 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
 bool VU1InterpreterAccess::runLoop(VU1Interpreter &vu, uint8_t *vuCode, uint32_t codeSize, uint8_t *vuData, uint32_t dataSize,
                                    GS &gs, PS2Memory *memory, uint32_t maxCycles, bool allowCompiled)
 {
-    const CompiledProgram compiled =
+    CompiledProgram compiled =
         !allowCompiled ? nullptr
         : vu.m_unit == VU1Interpreter::Unit::VU1 ? lookupCompiledVu1Program(vuCode, codeSize, memory)
                                                   : lookupCompiledVu0Program(vuCode, codeSize, memory);
+    // PS2X_VU1_INTERP_PCS=<hex pc>,... (tests): VU1 runs starting at these pcs go through the interpreter (to find a
+    // compiled program that draws wrong, one entry at a time)
+    static const std::vector<uint32_t> interpPcs = []
+    {
+        std::vector<uint32_t> pcs;
+        if (const char *v = std::getenv("PS2X_VU1_INTERP_PCS"))
+            for (const char *at = v; *at;)
+            {
+                char *end = nullptr;
+                pcs.push_back(static_cast<uint32_t>(std::strtoul(at, &end, 16)));
+                if (end == at)
+                    break;
+                at = *end == ',' ? end + 1 : end;
+            }
+        return pcs;
+    }();
+    if (compiled && vu.m_unit == VU1Interpreter::Unit::VU1 && !interpPcs.empty() &&
+        std::find(interpPcs.begin(), interpPcs.end(), vu.m_state.pc) != interpPcs.end())
+        compiled = nullptr;
     if (compiled && vu.m_unit == VU1Interpreter::Unit::VU1 && t_vu1Natives)
         for (const Vu1NativeSlot &slot : *t_vu1Natives)
             if (slot.pc == vu.m_state.pc)
@@ -1927,6 +1947,20 @@ bool VU1InterpreterAccess::runVerifiedWith(VU1Interpreter &vu, uint8_t *vuCode, 
     shadowData.assign(vuData, vuData + dataSize);
     const uint32_t startPc = vu.m_state.pc;
     const uint64_t startCycle = vu.m_cycle;
+    // PS2X_VU1_VERIFY_BISECT=<hex entry pc> (tests): for the first few runs from that entry whose compiled result is far
+    // off (several registers), replay the compiled run from its start with ranges of pairs left to the interpreter and
+    // search for the pairs whose compiled code makes the difference
+    static const int64_t bisectPc = [] { const char *v = std::getenv("PS2X_VU1_VERIFY_BISECT"); return v && *v ? static_cast<int64_t>(std::strtoul(v, nullptr, 16)) : -1; }();
+    static thread_local int bisectsDone = 0;
+    std::unique_ptr<VU1Interpreter> startCopy;
+    std::vector<uint8_t> startData;
+    Vu1NormShadow startNorm;
+    if (bisectPc == static_cast<int64_t>(startPc) && bisectsDone < 3 && vu.m_unit == VU1Interpreter::Unit::VU1)
+    {
+        startCopy = std::make_unique<VU1Interpreter>(vu);
+        startData.assign(vuData, vuData + dataSize);
+        startNorm = vu1NormShadow;
+    }
 
     Vu1PacketSink realSink;
     realSink.forward = forward;
@@ -2072,7 +2106,14 @@ bool VU1InterpreterAccess::runVerifiedWith(VU1Interpreter &vu, uint8_t *vuCode, 
         note("stores");
     const auto &xa = vu.m_xgkick;
     const auto &xb = shadow->m_xgkick;
-    if (xa.active != xb.active || xa.sourceAddress != xb.sourceAddress || xa.totalBytes != xb.totalBytes ||
+    // (obs: only which transfer is in flight; how far it got and its cycle credit are timing bookkeeping, and what
+    // reached the GS is compared as packets below)
+    if (observableOnly)
+    {
+        if (xa.active != xb.active || (xa.active && (xa.sourceAddress != xb.sourceAddress || xa.totalBytes != xb.totalBytes)))
+            note("xgkick");
+    }
+    else if (xa.active != xb.active || xa.sourceAddress != xb.sourceAddress || xa.totalBytes != xb.totalBytes ||
         xa.copiedBytes != xb.copiedBytes || xa.currentTagEnd != xb.currentTagEnd || xa.cycleCredit != xb.cycleCredit ||
         xa.issueCycle != xb.issueCycle || xa.currentTagEop != xb.currentTagEop ||
         std::memcmp(xa.packet.data(), xb.packet.data(), std::min<size_t>(xa.copiedBytes, xa.packet.size())) != 0)
@@ -2129,10 +2170,229 @@ bool VU1InterpreterAccess::runVerifiedWith(VU1Interpreter &vu, uint8_t *vuCode, 
             diff = kept;
         }
     }
+    if (!diff.empty() && startCopy)
+    {
+        const VU1State target = effectiveState(*shadow);
+        const auto score = [&](const VU1Interpreter &x)
+        {
+            const VU1State st = effectiveState(x);
+            int n = 0;
+            for (uint32_t reg = 0; reg < 32u; ++reg)
+                n += sameBits(st.vf[reg], target.vf[reg]) ? 0 : 1;
+            for (uint32_t reg = 0; reg < 16u; ++reg)
+                n += st.vi[reg] == target.vi[reg] ? 0 : 4;
+            return n;
+        };
+        const int full = score(vu);
+        if (full >= 6)
+        {
+            ++bisectsDone;
+            const auto trial = [&](uint32_t lo, uint32_t hi)
+            {
+                VU1Interpreter copy(*startCopy);
+                std::vector<uint8_t> data(startData);
+                vu1NormShadow = startNorm;
+                Vu1PacketSink drop;
+                drop.forward = false;
+                packetSink = &drop;
+                vu1InterpLo = lo;
+                vu1InterpHi = hi;
+                runLoopWith(copy, vuCode, codeSize, data.data(), dataSize, gs, memory, maxCycles, compiled);
+                vu1InterpLo = vu1InterpHi = 0u;
+                packetSink = nullptr;
+                return score(copy);
+            };
+            const int none = trial(0u, 0u), all = trial(0u, codeSize);
+            std::fprintf(stderr, "[vu1-bisect] entry %04x: score %d (replayed %d, all interpreted %d)\n", startPc, full, none, all);
+            if (none >= 6 && all < 6)
+            {
+                // smallest hi with [0, hi) fixing it, then the largest lo with [lo, hi) still fixing it
+                uint32_t lo = 0u, hi = codeSize;
+                while (hi - lo > 8u)
+                {
+                    const uint32_t mid = ((lo + hi) / 2u) & ~7u;
+                    if (trial(0u, mid) < 6)
+                        hi = mid;
+                    else
+                        lo = mid;
+                }
+                const uint32_t end = hi;
+                uint32_t a = 0u, b = end;
+                while (b - a > 8u)
+                {
+                    const uint32_t mid = ((a + b) / 2u) & ~7u;
+                    if (trial(mid, end) < 6)
+                        a = mid;
+                    else
+                        b = mid;
+                }
+                std::fprintf(stderr, "[vu1-bisect] entry %04x: interpreting pairs [%04x, %04x) fixes it (score %d); [%04x, %04x): %d\n",
+                             startPc, a, end, trial(a, end), a, end - 8u, trial(a, end - 8u));
+            }
+            // PS2X_VU1_VERIFY_STEP=<cycles>: replay the compiled run in slices of that many cycles and the interpreter one
+            // pair at a time, and print the first slice end where the registers differ from the interpreter's at that pc
+            static const uint32_t stepChunk = [] { const char *v = std::getenv("PS2X_VU1_VERIFY_STEP"); return v && *v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u; }();
+            if (stepChunk != 0u)
+            {
+                struct Snap
+                {
+                    uint32_t pc;
+                    uint64_t cycle;
+                    VU1State st;
+                    std::string flags; // pending flag records: ready-cycle offset, mac, writes
+                };
+                const auto traceRun = [&](CompiledProgram program, uint32_t chunk, std::vector<Snap> &out)
+                {
+                    VU1Interpreter copy(*startCopy);
+                    std::vector<uint8_t> data(startData);
+                    vu1NormShadow = startNorm;
+                    Vu1PacketSink drop;
+                    drop.forward = false;
+                    packetSink = &drop;
+                    const uint64_t end = copy.m_cycle + maxCycles;
+                    for (int guard = 0; guard < 400000 && copy.m_cycle < end; ++guard)
+                    {
+                        const uint64_t before = copy.m_cycle;
+                        const uint32_t pc0 = copy.m_state.pc;
+                        const uint32_t slice = static_cast<uint32_t>(std::min<uint64_t>(chunk, end - copy.m_cycle));
+                        const bool ended = runLoopWith(copy, vuCode, codeSize, data.data(), dataSize, gs, memory, slice, program);
+                        std::string flags;
+                        for (uint32_t mask = copy.m_flagValid; mask != 0u; mask &= mask - 1u)
+                        {
+                            const auto &entry = copy.m_flagPipeline[static_cast<size_t>(std::countr_zero(mask))];
+                            char text[64];
+                            std::snprintf(text, sizeof(text), " %+lld:%04x:%c%c%c%c", static_cast<long long>(entry.readyCycle - copy.m_cycle),
+                                          entry.mac & 0xFFFFu, entry.writesMac ? 'm' : '-', entry.writesStatus ? 's' : '-',
+                                          entry.writesSticky ? 'k' : '-', entry.writesClip ? 'c' : '-');
+                            flags += text;
+                        }
+                        out.push_back({copy.m_state.pc, copy.m_cycle, effectiveState(copy), flags});
+                        if (ended || copy.m_stopRequested || (copy.m_cycle == before && copy.m_state.pc == pc0))
+                            break;
+                    }
+                    packetSink = nullptr;
+                };
+                std::vector<Snap> fast, slow;
+                traceRun(compiled, stepChunk, fast);
+                traceRun(nullptr, 1u, slow);
+                size_t j = 0, noise = 0;
+                uint32_t lastPc = startPc;
+                bool reported = false;
+                for (size_t i = 0; i < fast.size() && !reported; ++i)
+                {
+                    size_t k = j;
+                    while (k < slow.size() && slow[k].pc != fast[i].pc)
+                        ++k;
+                    if (k == slow.size())
+                    {
+                        std::fprintf(stderr, "[vu1-step] entry %04x: compiled reached pc %04x (cycle %llu) after %04x, the interpreter never did\n",
+                                     startPc, fast[i].pc, static_cast<unsigned long long>(fast[i].cycle - startCycle), lastPc);
+                        reported = true;
+                        break;
+                    }
+                    // rounding noise (a relative difference under 1e-3 in every lane) is counted, not reported
+                    const auto near = [](const float *x, const float *y)
+                    {
+                        for (int lane = 0; lane < 4; ++lane)
+                        {
+                            const float scale = std::max(std::fabs(x[lane]), std::fabs(y[lane]));
+                            if (std::fabs(x[lane] - y[lane]) <= scale * 1e-3f)
+                                continue;
+                            // or FTOI results (integers) a few units apart
+                            int32_t xi, yi;
+                            std::memcpy(&xi, &x[lane], 4u);
+                            std::memcpy(&yi, &y[lane], 4u);
+                            const int64_t d = static_cast<int64_t>(xi) - yi;
+                            if (std::llabs(d) <= std::max<int64_t>(16, std::llabs(static_cast<int64_t>(yi)) / 256))
+                                continue;
+                            return false;
+                        }
+                        return true;
+                    };
+                    bool big = false;
+                    for (uint32_t reg = 0; reg < 32u; ++reg)
+                        if (!sameBits(fast[i].st.vf[reg], slow[k].st.vf[reg]))
+                        {
+                            if (near(fast[i].st.vf[reg], slow[k].st.vf[reg]))
+                                ++noise;
+                            else
+                                big = true;
+                        }
+                    for (uint32_t reg = 1; reg < 16u; ++reg)
+                        big |= fast[i].st.vi[reg] != slow[k].st.vi[reg];
+                    std::string regs;
+                    for (uint32_t reg = 0; big && reg < 32u; ++reg)
+                        if (!sameBits(fast[i].st.vf[reg], slow[k].st.vf[reg]) && regs.size() < 900u)
+                        {
+                            char text[160];
+                            uint32_t x[4], y[4];
+                            std::memcpy(x, fast[i].st.vf[reg], 16u);
+                            std::memcpy(y, slow[k].st.vf[reg], 16u);
+                            std::snprintf(text, sizeof(text), " vf%u=%08x,%08x,%08x,%08x/%08x,%08x,%08x,%08x", reg, x[0], x[1], x[2], x[3], y[0],
+                                          y[1], y[2], y[3]);
+                            regs += text;
+                        }
+                    for (uint32_t reg = 1; big && reg < 16u; ++reg)
+                        if (fast[i].st.vi[reg] != slow[k].st.vi[reg])
+                        {
+                            char text[64];
+                            std::snprintf(text, sizeof(text), " vi%u=%04x/%04x", reg, fast[i].st.vi[reg] & 0xFFFFu, slow[k].st.vi[reg] & 0xFFFFu);
+                            regs += text;
+                        }
+                    if (!regs.empty())
+                    {
+                        for (uint32_t reg : {1u, 31u})
+                        {
+                            char text[96];
+                            uint32_t x[4];
+                            std::memcpy(x, fast[i].st.vf[reg], 16u);
+                            std::snprintf(text, sizeof(text), " [vf%u=%08x,%08x,%08x,%08x]", reg, x[0], x[1], x[2], x[3]);
+                            regs += text;
+                        }
+                        std::fprintf(stderr, "[vu1-step] entry %04x: differs at pc %04x (after %04x, slice %zu, %zu noisy before; cycle %llu/%llu; status %03x/%03x mac %04x/%04x):%s\n",
+                                     startPc, fast[i].pc, lastPc, i, noise, static_cast<unsigned long long>(fast[i].cycle - startCycle),
+                                     static_cast<unsigned long long>(slow[k].cycle - startCycle), fast[i].st.status & 0xFFFu,
+                                     slow[k].st.status & 0xFFFu, fast[i].st.mac & 0xFFFFu, slow[k].st.mac & 0xFFFFu, regs.c_str());
+                        reported = true;
+                        for (size_t back = i >= 8u ? i - 8u : 0u, kk = k >= 8u ? k - 8u : 0u; back <= i; ++back, ++kk)
+                            std::fprintf(stderr, "[vu1-step]   pc %04x c%llu st %03x mac %04x |%s  ||  pc %04x c%llu st %03x mac %04x |%s\n", fast[back].pc,
+                                         static_cast<unsigned long long>(fast[back].cycle - startCycle), fast[back].st.status & 0xFFFu,
+                                         fast[back].st.mac & 0xFFFFu, fast[back].flags.c_str(), kk < slow.size() ? slow[kk].pc : 0u,
+                                         static_cast<unsigned long long>(kk < slow.size() ? slow[kk].cycle - startCycle : 0u),
+                                         kk < slow.size() ? slow[kk].st.status & 0xFFFu : 0u, kk < slow.size() ? slow[kk].st.mac & 0xFFFFu : 0u,
+                                         kk < slow.size() ? slow[kk].flags.c_str() : "");
+                    }
+                    lastPc = fast[i].pc;
+                    j = k;
+                }
+                if (!reported)
+                    std::fprintf(stderr, "[vu1-step] entry %04x: no difference in %zu slices (%zu pairs interpreted)\n", startPc, fast.size(),
+                                 slow.size());
+            }
+            vu1NormShadow.valid = false;
+            std::fflush(stderr);
+        }
+    }
     if (!diff.empty())
     {
         ++stats.mismatches;
-        if (stats.mismatches <= 50u)
+        // the first 50, then the first of each new kind (image, entry, end pc and what differed, values left out), so
+        // one frequent kind cannot hide the others
+        std::string kinds;
+        for (size_t at = 0; at < diff.size();)
+        {
+            size_t end = diff.find(' ', at + 1);
+            if (end == std::string::npos)
+                end = diff.size();
+            const std::string item = diff.substr(at, end - at);
+            kinds += item.substr(0, item.find_first_of("=@"));
+            at = end;
+        }
+        char keyText[96];
+        std::snprintf(keyText, sizeof(keyText), "%016llx %04x %04x", static_cast<unsigned long long>(fnv1a64(vuCode, codeSize)), startPc, a.pc);
+        static std::set<std::string> seenKinds;
+        const bool newKind = seenKinds.size() < 400u && seenKinds.insert(keyText + kinds).second;
+        if (stats.mismatches <= 50u || newKind)
         {
             std::fprintf(stderr, "[vu1-verify] mismatch #%llu run %llu image %016llx entry %04x -> pc %04x/%04x:%s\n",
                          static_cast<unsigned long long>(stats.mismatches), static_cast<unsigned long long>(stats.runs),
