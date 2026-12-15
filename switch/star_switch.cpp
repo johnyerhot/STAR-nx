@@ -321,7 +321,10 @@ void userAppInit(void)
     // than a field and its vblank comes ~5 ms late; the frame's second field has the time to win that back (the game
     // runs at 30). With 2 ms the rest was lost: 28.7 -> 29.7 fps (Dec 13). With smooth motion (60) on, watch for images
     // shown twice and skipped (EeScheduler's comment); PS2X_MTVU_CATCHUP_MS=2 is the old way.
-    defaultEnv("PS2X_MTVU_CATCHUP_MS", "10");
+    // 16 (the clamp) since Dec 14: in the boat scene the field-1 vblank waits for a ~28 ms VU1 job and comes ~14 ms
+    // late; with 10 the second field came 6.7 ms after it (38 ms frames), with 16 it keeps its deadline (33.3 ms):
+    // boat bench 27.95 -> 29.8 fps. At 30 fps the late field only shows the old image again.
+    defaultEnv("PS2X_MTVU_CATCHUP_MS", "16");
     // The VU1 thread ahead of the others (priority 0x2C; libnx's default 0x3B, lower runs first), on any core: the
     // game waits for VU1's job at every vblank (sceGsSyncPath) and in the boat scene that job is the frame's limit;
     // with five busy threads on three cores it lost its core to the others now and then. Boat bench 25.9 -> 27.0 fps

@@ -83,7 +83,8 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   the job ends (fires 0.3 ms after it, ~14.4 ms late); the 10 ms catch-up then brings field 2 only 6.7 ms later:
   frame = 2.6 + 28.2 + 0.3 + 6.7 = 38 ms. With PS2X_MTVU_CATCHUP_MS=16 (the clamp) field 2 keeps its deadline
   (flip + 33.3) while the job ends by ~30.7 ms: 30 fps without a faster VU1. In a 30 fps game the late field-1
-  vblank only shows the old image again. To test.
+  vblank only shows the old image again. Tested: **29.8 fps** (60 flips in nearly every 2 s window); now the Switch
+  default (PS2X_MTVU_CATCHUP_MS=16). Needs a play check for smoothness.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
