@@ -322,6 +322,11 @@ void userAppInit(void)
     // runs at 30). With 2 ms the rest was lost: 28.7 -> 29.7 fps (Dec 13). With smooth motion (60) on, watch for images
     // shown twice and skipped (EeScheduler's comment); PS2X_MTVU_CATCHUP_MS=2 is the old way.
     defaultEnv("PS2X_MTVU_CATCHUP_MS", "10");
+    // The VU1 thread ahead of the others (priority 0x2C; libnx's default 0x3B, lower runs first), on any core: the
+    // game waits for VU1's job at every vblank (sceGsSyncPath) and in the boat scene that job is the frame's limit;
+    // with five busy threads on three cores it lost its core to the others now and then. Boat bench 25.9 -> 27.0 fps
+    // (Dec 14). STAR_CORES set by hand replaces this.
+    defaultEnv("STAR_CORES", "VUThread=-1:0x2C");
     // The movies' video decoded natively with libmpeg2 (star/native_mpeg.cpp): the intro movie went from 16 to 60 fields a
     // second (EE ~55% busy instead of 97%), whole movie and the change to the title screen fine (Dec 14).
     // STAR_NATIVE_MPEG=0: the game's own decoder on the emulated IPU.

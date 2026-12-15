@@ -67,6 +67,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   (25.6; the EOP tag is reached late, few stores qualify). Remaining VU thread (26.28 run): rsqrtOp 12% (skid,
   replacing it gave nothing twice), stq 9%, FMACs 9%, normalizeResult 8%, rmax 5.5%, commitEfu 4.5%; boat block
   47%, 0x18762BC77B2551D8 12.5%, 0x579C641A9C9A39D3 10%.
+  VU thread priority: the game waits for VU1's job at every vblank (sceGsSyncPath, ~5.5 ms a frame) and with five
+  busy threads on three cores the VU thread lost its core now and then. Switch now defaults
+  STAR_CORES=VUThread=-1:0x2C (any core, ahead of libnx's default 0x3B; STAR_CORES set by hand replaces it):
+  **27.5 fps** (26.92, 27.08 with it set by hand; was 26.28).
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
