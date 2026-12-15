@@ -114,6 +114,7 @@ def main():
     p.add_argument('--bench', type=int, default=60)
     p.add_argument('--load-at', type=int, default=10)
     p.add_argument('--back', action='store_true', help='walk slowly back the whole time (half the left stick)')
+    p.add_argument('--strafe', action='store_true', help='the left stick left 2 s, right 2 s')
     p.add_argument('--walk', action='store_true')
     p.add_argument('--press', action='append', type=int, default=[], metavar='S',
                    help='press Circle S seconds after the start (several allowed; from the boot: --load-at -1 --press 8)')
@@ -129,7 +130,7 @@ def main():
         print('put', local, '->', 'sdmc:/switch/' + remote, flush=True)
     if a.put_only:
         return
-    star_args = ['--bench', str(a.bench), '--load-at', str(a.load_at)] + (['--walk'] if a.walk else []) + (['--back'] if a.back else [])
+    star_args = ['--bench', str(a.bench), '--load-at', str(a.load_at)] + (['--walk'] if a.walk else []) + (['--back'] if a.back else []) + (['--strafe'] if a.strafe else [])
     for s in a.press:
         star_args += ['--press', str(s)]
     for e in a.env:

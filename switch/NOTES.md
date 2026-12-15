@@ -28,6 +28,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   (ps2xGsLendBegin/End): packets inside it go in the queue as {pointer, length} (Op::RawGifRef) and the buffer
   follows them (Op::FreeLent) back to a pool. **29.13 fps** (was ~28.2), EE 71-75% in the steady part.
   PS2X_GS_LEND=0 = copy as before.
+- New bench state Dec 14 ~18:45 (an enemy hops about, does not attack): `--strafe` (left stick left 2 s, right
+  2 s). 25.43 fps (lend on) / 25.58 (PS2X_GS_LEND=0): no difference here. EE 97%; threads not saturated (game 62%,
+  IOP 52%, VU 31%, GS 29%, GIF 11%); the game thread is ~38% in sched_yield (the profiler now walks past it to name
+  the loop).
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 

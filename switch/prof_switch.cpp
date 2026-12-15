@@ -93,7 +93,7 @@ namespace
                                                 "std::_V2::condition_variable_any", "__gthread", "_ZN", "abstimespec",
                                                 "std::this_thread", "nanosleep", "usleep", "sleep", "threadWait",
                                                 "waitSingle", "waitObjects", "eventWait", "semaphoreWait", "leventWait",
-                                                "std::counting_semaphore", "std::binary_semaphore", "__aarch64"};
+                                                "std::counting_semaphore", "std::binary_semaphore", "__aarch64", "sched_yield"};
         for (const char *p : kPrefixes)
             if (std::strncmp(n, p, std::strlen(p)) == 0)
                 return true;

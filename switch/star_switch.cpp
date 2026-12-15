@@ -57,6 +57,7 @@ namespace
     //                  run from the boot: the logos and the opening movie)
     //   --walk         walk forward and back (left stick) while measuring
     //   --back         walk slowly back the whole time (half the stick; away from an enemy in front)
+    //   --strafe       the left stick left 2 s, right 2 s
     //   --press <s>    press Circle (300 ms) <s> seconds after the start; several allowed (from the boot: past the
     //                  "no memory card" notice, ~5-10 s in, into the intro movie)
     //   --return <nro> start that .nro when STAR ends (the loader)
@@ -82,6 +83,8 @@ namespace
                 g_benchWalk = 1;
             else if (arg == "--back")
                 g_benchWalk = 2;
+            else if (arg == "--strafe")
+                g_benchWalk = 3;
             else if (arg == "--press" && hasValue)
                 g_benchPresses.push_back(std::atoi(__system_argv[++i]));
             else if (arg == "--return" && hasValue)
