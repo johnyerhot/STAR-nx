@@ -98,6 +98,13 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   whole programs for a visual check. Tunnel walk (`--walk`, handheld): 29.97 fps; user confirmed: no missing walls. Any other x/y/z flag reader
   (FMAND, FMEQ, branches on MAC/status) was wrong on the Switch before this too: other glitches since Dec 13 may be
   the same bug.
+- **Memory card (Dec 15).** "No memory card" at boot and at save stations: the card path was made "absolute" by
+  putting the working folder in front of sdmc:/... (sdmc:/switch/STAR/sdmc:/switch/STAR/memcards), so the card was never
+  created (9dc6f6f; device paths kept as they are, as on the Vita). Saving then took ~1 min: every 128-byte write was
+  flushed to the SD card on its own -> card image in memory, written behind in one pass (aa1aeaf; ~10 ms per save
+  now). Then ~20 s: the EE's time ran at ~28% while libmc's sceMcSync polled SifCheckStatRpc -> RPC busy-poll skip
+  (28c78a5, PS2X_RPC_SPIN_SKIP=0 off): full emulated speed, ~10-12 s a save (the game's own pace; a faster-than-real
+  card would be the next step).
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 
