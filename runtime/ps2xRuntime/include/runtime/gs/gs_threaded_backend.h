@@ -46,6 +46,7 @@ public:
 
     bool WantsRawGif() const override { return m_rawGif; }
     void RawGif(const uint8_t *data, uint32_t sizeBytes) override;
+    void ReleaseLent(std::vector<uint8_t> *buffer); // ps2xGsLendEnd: queued after the references into it
     void VSync(const GSVSyncRegs &regs) override;
     void GsReset() override;
 
@@ -73,6 +74,8 @@ private:
         VSync,
         GsReset,
         Pad, // nothing: puts the next record's payload on a 16-byte boundary
+        RawGifRef, // RawGif whose bytes stay where they are: {pointer, length} into a buffer the GIF thread lent
+        FreeLent,  // the lent buffer (a heap std::vector<uint8_t>*) is no longer read: back to the pool
     };
 
     void Enqueue(Op op, const void *payload, uint32_t size);
@@ -88,6 +91,7 @@ private:
 
     mutable std::mutex m_producerMutex;
     std::vector<uint8_t> m_open;
+    size_t m_openLent = 0u; // bytes m_open's RawGifRef records point at (they count toward a publish)
     uint32_t m_lastMxcsr = UINT32_MAX;
     GSDrawState m_lastDrawState{};
     bool m_drawStateValid = false;

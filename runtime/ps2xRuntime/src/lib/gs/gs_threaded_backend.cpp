@@ -227,6 +227,80 @@ void GSThreadedBackend::SetGpuByDefault(bool enabled)
     s_gpuByDefault.store(enabled);
 }
 
+// STAR 2026-12-14: raw GIF without the copy. The GIF thread lends each chunk's bytes (ps2_async_vif.cpp runGif:
+// ps2xGsLendBegin, then ps2xGsLendEnd when its packets have been handed on). A packet inside the lent bytes is queued
+// as a reference (Op::RawGifRef) instead of being copied into the queue; at the end the buffer itself goes in the
+// queue (Op::FreeLent) behind the references, and the GS thread puts it in a pool the GIF thread takes from. Copying
+// the packets (~70 MB/s, ~33k a second) was about half the GIF thread in the Switch combat bench: memcpy, and the
+// release barrier of the queue's mutex waiting for those stores. Packets from elsewhere (a SIGNAL stall's replay) are
+// copied as before. PS2X_GS_LEND=0: always copy.
+namespace
+{
+    thread_local const uint8_t *t_lentBegin = nullptr;
+    thread_local const uint8_t *t_lentEnd = nullptr;
+    thread_local GSThreadedBackend *t_lentTo = nullptr; // the backend that took a reference into the lent bytes
+
+    std::mutex g_lentPoolMutex;
+    std::vector<std::vector<uint8_t> *> g_lentPool;
+
+    void returnLent(std::vector<uint8_t> *buffer)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_lentPoolMutex);
+            if (g_lentPool.size() < 16u)
+            {
+                g_lentPool.push_back(buffer);
+                return;
+            }
+        }
+        delete buffer;
+    }
+}
+
+void ps2xGsLendBegin(const uint8_t *data, size_t size)
+{
+    static const bool on = [] { const char *v = std::getenv("PS2X_GS_LEND"); return !(v && *v == '0'); }();
+    if (!on || !data)
+        return;
+    t_lentBegin = data;
+    t_lentEnd = data + size;
+    t_lentTo = nullptr;
+}
+
+// True when a backend kept references into the buffer: it now owns it, and buffer holds an empty one from the pool.
+bool ps2xGsLendEnd(std::vector<uint8_t> &buffer)
+{
+    GSThreadedBackend *to = t_lentTo;
+    t_lentBegin = t_lentEnd = nullptr;
+    t_lentTo = nullptr;
+    if (!to)
+        return false;
+    auto *held = new std::vector<uint8_t>(std::move(buffer));
+    std::vector<uint8_t> *reuse = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_lentPoolMutex);
+        if (!g_lentPool.empty())
+        {
+            reuse = g_lentPool.back();
+            g_lentPool.pop_back();
+        }
+    }
+    buffer.clear();
+    if (reuse)
+    {
+        buffer = std::move(*reuse);
+        buffer.clear();
+        delete reuse;
+    }
+    to->ReleaseLent(held);
+    return true;
+}
+
+void GSThreadedBackend::ReleaseLent(std::vector<uint8_t> *buffer)
+{
+    Enqueue(Op::FreeLent, &buffer, sizeof(buffer));
+}
+
 void GSThreadedBackend::Enqueue(Op op, const void *payload, uint32_t size)
 {
     std::lock_guard<std::mutex> lock(m_producerMutex);
@@ -274,6 +348,11 @@ void GSThreadedBackend::Enqueue(Op op, const void *payload, uint32_t size)
         used += 5u + kVertexBytes;
         m_open.insert(m_open.end(), record, record + used);
     }
+    else if (op == Op::RawGifRef)
+    {
+        append(op, payload, size);
+        m_openLent += readAt<uint32_t>(static_cast<const uint8_t *>(payload) + sizeof(const uint8_t *));
+    }
     else
     {
         // STAR 2026-12-14: a raw GIF packet's bytes start on a 16-byte boundary of the chunk (a Pad record before it),
@@ -292,7 +371,7 @@ void GSThreadedBackend::Enqueue(Op op, const void *payload, uint32_t size)
         }
         append(op, payload, size);
     }
-    if (m_open.size() >= kPublishBytes)
+    if (m_open.size() + m_openLent >= kPublishBytes)
         PublishLocked();
 }
 
@@ -374,6 +453,7 @@ void GSThreadedBackend::PublishLocked()
         }
         while (!RoomInQueueLocked())
             m_doneCv.wait_for(lock, std::chrono::milliseconds(1));
+        m_openLent = 0u;
         m_pending.push_back(std::move(m_open));
         m_pendingSince.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
         ++m_published;
@@ -522,10 +602,16 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
     size_t offset = 0u;
     while (offset + 5u <= size)
     {
-        const Op op = static_cast<Op>(data[offset]);
-        const uint32_t length = readAt<uint32_t>(data + offset + 1u);
+        Op op = static_cast<Op>(data[offset]);
+        uint32_t length = readAt<uint32_t>(data + offset + 1u);
         const uint8_t *payload = data + offset + 5u;
         offset += 5u + length;
+        if (op == Op::RawGifRef)
+        {
+            length = readAt<uint32_t>(payload + sizeof(const uint8_t *));
+            payload = readAt<const uint8_t *>(payload);
+            op = Op::RawGif;
+        }
         // PS2X_GS_OP_LOG=<ms> (STAR, a diagnostic): the operations this thread took longer over than that.
         static const double opLog = [] { const char *v = std::getenv("PS2X_GS_OP_LOG"); return v && *v ? std::atof(v) : 0.0; }();
         struct OpSpan
@@ -638,6 +724,11 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
             break;
         case Op::Pad:
             break;
+        case Op::FreeLent:
+            returnLent(readAt<std::vector<uint8_t> *>(payload));
+            break;
+        case Op::RawGifRef:
+            break; // (turned into RawGif above)
         }
     }
 }
@@ -778,7 +869,20 @@ void GSThreadedBackend::BeginTransfer(const GSTransferCommand &command)
 void GSThreadedBackend::RawGif(const uint8_t *data, uint32_t sizeBytes)
 {
     if (data && sizeBytes >= 16u)
-        Enqueue(Op::RawGif, data, sizeBytes & ~15u);
+    {
+        const uint32_t length = sizeBytes & ~15u;
+        if (data >= t_lentBegin && data + length <= t_lentEnd && (reinterpret_cast<uintptr_t>(data) & 15u) == 0u &&
+            (!t_lentTo || t_lentTo == this))
+        {
+            t_lentTo = this;
+            uint8_t ref[sizeof(const uint8_t *) + sizeof(uint32_t)];
+            std::memcpy(ref, &data, sizeof(data));
+            std::memcpy(ref + sizeof(data), &length, sizeof(length));
+            Enqueue(Op::RawGifRef, ref, sizeof(ref));
+        }
+        else
+            Enqueue(Op::RawGif, data, length);
+    }
     // STAR 2026-11-27: a marker that ends a run over a frame (ps2_async_vif.h: 1 = keep this picture, 4 and 6 = the
     // frame's runs are over) is published at once. The queue hands a chunk over when 64 KB have gathered or at a
     // vsync, so the marker of a picture waited for the next run's data, and the one of a frame's last run (or of a

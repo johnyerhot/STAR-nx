@@ -22,6 +22,12 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   now start 16-byte aligned (an Op::Pad record before them), so the GS thread no longer copies each packet to an
   aligned buffer for PCSX2's parser (half its memcpy): 28.3 fps (noise-level; kept). The GIF thread's own copy into
   the queue (Enqueue, ~38% of that thread) is next to look at.
+- GIF thread zero-copy (Dec 14): ~33k raw GIF packets/s, ~70 MB/s, half <= 256 bytes. The GIF thread copied each
+  into the GS queue: memcpy 38% of the thread plus ~25% in mutexUnlock (its release barrier waiting for those stores,
+  not contention: the hot PC is right after the stlxr). Now the GIF thread lends each chunk's buffer
+  (ps2xGsLendBegin/End): packets inside it go in the queue as {pointer, length} (Op::RawGifRef) and the buffer
+  follows them (Op::FreeLent) back to a pool. **29.13 fps** (was ~28.2), EE 71-75% in the steady part.
+  PS2X_GS_LEND=0 = copy as before.
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
 

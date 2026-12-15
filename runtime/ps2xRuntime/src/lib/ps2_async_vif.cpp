@@ -22,6 +22,8 @@
 
 void ps2xGsReleaseStall();
 bool ps2xGsStallNeedsRelease();
+void ps2xGsLendBegin(const uint8_t *data, size_t size); // gs_threaded_backend.cpp
+bool ps2xGsLendEnd(std::vector<uint8_t> &buffer);
 extern thread_local int g_gsTracePath; // gs_frontend.cpp
 
 namespace ps2x::asyncvif
@@ -686,6 +688,7 @@ namespace ps2x::asyncvif
                 // PS2X_GIF_CHUNK_LOG=<ms> (a diagnostic): the chunks this thread took longer over than that.
                 static const double chunkLog = [] { const char *v = std::getenv("PS2X_GIF_CHUNK_LOG"); return v && *v ? std::atof(v) : 0.0; }();
                 const long long chunkStart = chunkLog > 0.0 ? steadyNs() : 0;
+                ps2xGsLendBegin(chunk.data.data(), chunk.data.size());
                 for (const GifPacketRef &packet : chunk.packets)
                 {
                     // (only on a change: on ARM, sse2neon's _mm_setcsr writes FPCR through fesetround, slow even when
@@ -716,6 +719,7 @@ namespace ps2x::asyncvif
                         std::fprintf(stderr, "[gif] a chunk of %zu bytes (%zu packets%s) took %.2f ms, done at %.1f ms of the clock%c", chunk.data.size(),
                                      chunk.packets.size(), chunk.own ? ", an own run" : "", ms, static_cast<double>(chunkEnd % 100000000000ll) / 1e6, 10);
                 }
+                ps2xGsLendEnd(chunk.data); // (the GS queue may own the bytes from here: an empty buffer comes back)
                 g_gsTracePath = -1;
                 traceEvent('G');
                 {
