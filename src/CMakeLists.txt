@@ -121,7 +121,7 @@ elseif(NINTENDO_SWITCH)
     target_compile_options(star PRIVATE -fno-strict-aliasing)
     target_link_options(star PRIVATE "LINKER:--undefined=g_ps2RecompiledFunctionTable")
     target_sources(star PRIVATE "${CMAKE_SOURCE_DIR}/switch/star_switch.cpp" "${CMAKE_SOURCE_DIR}/switch/prof_switch.cpp")
-    target_link_options(star PRIVATE "LINKER:--wrap=__syscall_thread_create" "LINKER:--wrap=tmemWaitForPermission")
+    target_link_options(star PRIVATE "LINKER:--wrap=__syscall_thread_create" "LINKER:--wrap=tmemWaitForPermission" "LINKER:--wrap=svcSendSyncRequest" "LINKER:--wrap=tmemClose")
     target_link_libraries(star PRIVATE nx m)
     # STAR.nro next to the executable (build-switch/bin): the homebrew menu's name, author, version and icon
     # (switch/icon.jpg, 256x256, drawn by switch/make_icon.py).

@@ -2421,10 +2421,17 @@ void GSRendererHW::HandleManualDeswizzle()
 	ReplaceVerticesWithSprite(m_r, tex_rect, GSVector2i(1 << m_cached_ctx.TEX0.TW, 1 << m_cached_ctx.TEX0.TH), m_context->scissor.in);
 }
 
+void StarDrawBegin();
+void StarDrawSkip(int line);
+bool StarDrawLogOn();
+void StarDrawLog(const char *format, ...);
+
 void GSRendererHW::InvalidateVideoMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r)
 {
 	// printf("HW: [%d] InvalidateVideoMem %d,%d - %d,%d %05x (%d)\n", static_cast<int>(g_perfmon.GetFrame()), r.left, r.top, r.right, r.bottom, static_cast<int>(BITBLTBUF.DBP), static_cast<int>(BITBLTBUF.DPSM));
 
+	if (StarDrawLogOn())
+		StarDrawLog("upload dbp %x dbw %u dpsm %x rect %d,%d,%d,%d", BITBLTBUF.DBP, BITBLTBUF.DBW, BITBLTBUF.DPSM, r.x, r.y, r.z, r.w);
 	// This is gross, but if the EE write loops, we need to split it on the 2048 border.
 	GSVector4i rect = r;
 	bool loop_h = false;
@@ -2924,8 +2931,10 @@ void GSRendererHW::RoundSpriteOffset()
 	}
 }
 
+
 void GSRendererHW::Draw()
 {
+	StarDrawBegin(); // STAR 2026-12-15: per-field draw statistics (PS2X_PCSX2_DRAW_STATS=1, Bridge.cpp)
 	static u32 num_skipped_channel_shuffle_draws = 0;
 	GSVertexBuff& vtx_buff = *m_vertex;
 	GSIndexBuff& idx_buff = *m_index;
@@ -2941,10 +2950,10 @@ void GSRendererHW::Draw()
 	if (IsBadFrame())
 	{
 		GL_INS("HW: Warning skipping a draw call (%lld)", s_n);
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 	}
 	if (s_skip_own_run && KeptDrawing()) // pcsx2gs (STAR): see s_skip_own_run (KeptDrawing: for 150 ms at most, should its end never come)
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 
 	// pcsx2gs (Kamite): with the depth of field off, drops the game's depth-of-field composite, the full-screen sprite that
 	// blends its blurred 256x256 copy of the frame (CT32 at TBP 0x2800, alpha = the depth mask the game built there)
@@ -2959,7 +2968,7 @@ void GSRendererHW::Draw()
 			static u32 skipped = 0;
 			if (skipped++ % 600 == 0)
 				std::fprintf(stderr, "[pcsx2-gs] PS2X_PCSX2_SKIP_DOF: depth-of-field composite skipped (%u so far)\n", skipped);
-			return;
+			{ StarDrawSkip(__LINE__); return; }
 		}
 	}
 
@@ -2967,7 +2976,7 @@ void GSRendererHW::Draw()
 	// which can cause invalid targets to be created, so might as well skip it.
 	if (GSVector4i(m_vt.m_min.p.xyxy(m_vt.m_max.p)).eq(GSVector4i::zero()) && m_vt.m_eq.rgba == 0xffff && 
 		m_vt.m_max.c.rgba32() == 0 && m_draw_env->PRIM.PRIM == GS_POINTLIST && m_env.PRIM.PRIM != GS_POINTLIST)
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 
 	// Channel shuffles repeat lots of draws. Get out early if we can.
 	if (m_channel_shuffle)
@@ -3001,7 +3010,7 @@ void GSRendererHW::Draw()
 			}
 
 			num_skipped_channel_shuffle_draws++;
-			return;
+			{ StarDrawSkip(__LINE__); return; }
 		}
 
 		if (m_channel_shuffle_width)
@@ -3104,7 +3113,7 @@ void GSRendererHW::Draw()
 	if ((m_cached_ctx.FRAME.PSM & 0xF) == PSMCT24 && m_context->TEST.DATE)
 	{
 		GL_CACHE("HW: DATE on a 24bit format, Frame PSM %x", m_context->FRAME.PSM);
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 	}
 
 	// skip alpha test if possible
@@ -3196,7 +3205,7 @@ void GSRendererHW::Draw()
 	if (no_rt && no_ds)
 	{
 		GL_CACHE("HW: Skipping draw with no color nor depth output.");
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 	}
 
 	// I hate that I have to do this, but some games (like Pac-Man World Rally) troll us by causing a flush with degenerate triangles, so we don't have all available information about the next draw.
@@ -3256,7 +3265,7 @@ void GSRendererHW::Draw()
 	if (m_r.rempty())
 	{
 		GL_INS("HW: Draw %lld skipped due to having an empty rect", s_n);
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 	}
 
 	m_process_texture = PRIM->TME && !(NeedsBlending() && m_context->ALPHA.IsBlack() && !m_cached_ctx.TEX0.TCC) && !(no_rt && (!m_cached_ctx.TEST.ATE || m_cached_ctx.TEST.ATST <= ATST_ALWAYS));
@@ -3266,7 +3275,7 @@ void GSRendererHW::Draw()
 	{
 		GL_CACHE("HW: Possible texture decompression, drawn with SwPrimRender() (BP %x BW %u TBP0 %x TBW %u)",
 			m_cached_ctx.FRAME.Block(), m_cached_ctx.FRAME.FBMSK, m_cached_ctx.TEX0.TBP0, m_cached_ctx.TEX0.TBW);
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 	}
 
 	// We want to fix up the context if we're doing a double half clear, regardless of whether we do the CPU fill.
@@ -3307,7 +3316,7 @@ void GSRendererHW::Draw()
 			if (SwPrimRender(*this, true, true))
 			{
 				GL_CACHE("HW: Possible clut draw, drawn with SwPrimRender()");
-				return;
+				{ StarDrawSkip(__LINE__); return; }
 			}
 		}
 		else if (result != CLUTDrawTestResult::NotCLUTDraw)
@@ -3333,7 +3342,7 @@ void GSRendererHW::Draw()
 		if (ContinueSplitClear())
 		{
 			GL_INS("HW: Skipping due to continued split clear, FBP %x FBW %u", m_cached_ctx.FRAME.Block(), m_cached_ctx.FRAME.FBW);
-			return;
+			{ StarDrawSkip(__LINE__); return; }
 		}
 		else
 		{
@@ -3354,7 +3363,7 @@ void GSRendererHW::Draw()
 		if (IsStartingSplitClear())
 		{
 			CleanupDraw(false);
-			return;
+			{ StarDrawSkip(__LINE__); return; }
 		}
 
 		const int get_next_ctx = m_env.PRIM.CTXT;
@@ -3493,7 +3502,7 @@ void GSRendererHW::Draw()
 				if (no_rt && no_ds)
 				{
 					CleanupDraw(false);
-					return;
+					{ StarDrawSkip(__LINE__); return; }
 				}
 			}
 		}
@@ -3527,7 +3536,7 @@ void GSRendererHW::Draw()
 			if (no_rt && no_ds)
 			{
 				CleanupDraw(false);
-				return;
+				{ StarDrawSkip(__LINE__); return; }
 			}
 		}
 	}
@@ -3752,6 +3761,18 @@ void GSRendererHW::Draw()
 
 		// TODO: Be able to send an alpha of 1.0 (blended with vertex alpha maybe?) so we can avoid sending the texture, since we don't always need it.
 		// Example games: Evolution Snowboarding, Final Fantasy Dirge of Cerberus, Red Dead Revolver, Stuntman, Tony Hawk's Underground 2, Ultimate Spider-Man.
+		if (StarDrawLogOn())
+		{
+			const GSVector4i c = m_vt.m_max.c;
+			// FNV-1a of the texture's first 32 KB and of the 64-byte palette in GS memory (as the draw sees them)
+			auto fnv = [](const u8* p, size_t n) { u32 h = 2166136261u; for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u; return h; };
+			const u32 tex_hash = fnv(m_mem.m_vm8 + (static_cast<size_t>(m_cached_ctx.TEX0.TBP0) << 8) % 0x400000, std::min<size_t>(32768, 0x400000 - ((static_cast<size_t>(m_cached_ctx.TEX0.TBP0) << 8) % 0x400000)));
+			const u32 clut_hash = fnv(m_mem.m_vm8 + (static_cast<size_t>(m_cached_ctx.TEX0.CBP) << 8) % 0x400000, 64);
+			StarDrawLog("fbp %x tbp %x psm %x cbp %x abe %d alpha %llx tfx %d tcc %d cmask %x max %d,%d,%d,%d minc %d,%d,%d,%d req %d%d hash %08x %08x",
+				m_cached_ctx.FRAME.Block(), m_cached_ctx.TEX0.TBP0, m_cached_ctx.TEX0.PSM, m_cached_ctx.TEX0.CBP, PRIM->ABE,
+				static_cast<unsigned long long>(m_context->ALPHA.U64), m_cached_ctx.TEX0.TFX, m_context->TEX0.TCC, color_mask,
+				c.x, c.y, c.z, c.w, m_vt.m_min.c.x, m_vt.m_min.c.y, m_vt.m_min.c.z, m_vt.m_min.c.w, req_color, req_alpha, tex_hash, clut_hash);
+		}
 		if (!req_color && !req_alpha)
 		{
 			m_process_texture = false;
@@ -3767,7 +3788,7 @@ void GSRendererHW::Draw()
 			{
 				GL_INS("HW: ERROR: Source lookup failed, skipping.");
 				CleanupDraw(true);
-				return;
+				{ StarDrawSkip(__LINE__); return; }
 			}
 
 
@@ -3829,7 +3850,7 @@ void GSRendererHW::Draw()
 				{
 					GL_INS("HW: Late draw cancel.");
 					CleanupDraw(true);
-					return;
+					{ StarDrawSkip(__LINE__); return; }
 				}
 			}
 		}
@@ -3950,7 +3971,7 @@ void GSRendererHW::Draw()
 			{
 				GL_INS("HW: ERROR: Failed to create ZBUF target, skipping.");
 				CleanupDraw(true);
-				return;
+				{ StarDrawSkip(__LINE__); return; }
 			}
 		}
 		else
@@ -4219,7 +4240,7 @@ void GSRendererHW::Draw()
 					no_ds, preserve_depth, is_zero_depth_clear, ds_end_bp);
 
 				CleanupDraw(true);
-				return;
+				{ StarDrawSkip(__LINE__); return; }
 			}
 			else if (IsPageCopy() && src->m_from_target && m_cached_ctx.TEX0.TBP0 >= src->m_from_target->m_TEX0.TBP0 && m_cached_ctx.FRAME.FBW < ((src->m_from_target->m_TEX0.TBW + 1) >> 1))
 			{
@@ -4234,7 +4255,7 @@ void GSRendererHW::Draw()
 					g_texture_cache->InvalidateVideoMem(context->offset.fb, m_r, false);
 
 				CleanupDraw(true);
-				return;
+				{ StarDrawSkip(__LINE__); return; }
 			}
 
 			rt = g_texture_cache->CreateTarget(FRAME_TEX0, t_size, GetValidSize(src, possible_shuffle), (GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && scale_draw < 0 && is_possible_mem_clear != ClearType::NormalClear) ? ((src && src->m_from_target) ? src->m_from_target->GetScale() : (ds ? ds->m_scale : 1.0f)) : target_scale,
@@ -4244,7 +4265,7 @@ void GSRendererHW::Draw()
 			{
 				GL_INS("HW: ERROR: Failed to create FRAME target, skipping.");
 				CleanupDraw(true);
-				return;
+				{ StarDrawSkip(__LINE__); return; }
 			}
 
 			if (IsPageCopy() && m_cached_ctx.FRAME.FBW == 1)
@@ -4596,7 +4617,7 @@ void GSRendererHW::Draw()
 			{
 				GL_INS("HW: ERROR: Failed to create ZBUF target, skipping.");
 				CleanupDraw(true);
-				return;
+				{ StarDrawSkip(__LINE__); return; }
 			}
 		}
 		else
@@ -4661,7 +4682,7 @@ void GSRendererHW::Draw()
 						g_texture_cache->InvalidateVideoMem(context->offset.fb, m_r, false);
 
 					CleanupDraw(true);
-					return;
+					{ StarDrawSkip(__LINE__); return; }
 				}
 			}
 		}
@@ -5405,14 +5426,14 @@ void GSRendererHW::Draw()
 	{
 		GL_INS("HW: Warning skipping a draw call (%lld)", s_n);
 		CleanupDraw(true);
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 	}
 
 	if (!OI_BlitFMV(rt, src, m_r))
 	{
 		GL_INS("HW: Warning skipping a draw call (%lld)", s_n);
 		CleanupDraw(true);
-		return;
+		{ StarDrawSkip(__LINE__); return; }
 	}
 
 	// A couple of hack to avoid upscaling issue. So far it seems to impacts mostly sprite
@@ -10720,6 +10741,16 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 		GSHWDrawConfig::DumpConfig(GetDrawDumpPath("%05d_hwconfig.txt", s_n), m_conf);
 	}
 
+	if (StarDrawLogOn())
+		StarDrawLog("hw tbp %x ps %llx:%llx vs %x blend %x samp %x cm %x ds %x tex %p pal %p rt %p v %u i %u sc %d,%d,%d,%d da %d,%d,%d,%d bar %d%d haz %d at %d da %d shuf %u iip %d prim_iip %d eq %x class %d zmin %.1f zmax %.1f zwr %d zrd %d ztst %d zfl %d",
+			m_cached_ctx.TEX0.TBP0, static_cast<unsigned long long>(m_conf.ps.key_hi), static_cast<unsigned long long>(m_conf.ps.key_lo),
+			m_conf.vs.key, m_conf.blend.key, m_conf.sampler.key, m_conf.colormask.key, m_conf.depth.key,
+			static_cast<void*>(m_conf.tex), static_cast<void*>(m_conf.pal), static_cast<void*>(m_conf.rt), m_conf.nverts, m_conf.nindices,
+			m_conf.scissor.x, m_conf.scissor.y, m_conf.scissor.z, m_conf.scissor.w, m_conf.drawarea.x, m_conf.drawarea.y, m_conf.drawarea.z, m_conf.drawarea.w,
+			m_conf.require_one_barrier, m_conf.require_full_barrier, static_cast<int>(m_conf.tex_hazard), static_cast<int>(m_conf.alpha_test),
+			static_cast<int>(m_conf.destination_alpha), m_channel_shuffle_width, static_cast<int>(m_conf.ps.iip), static_cast<int>(PRIM->IIP),
+			m_vt.m_eq.value, static_cast<int>(m_vt.m_primclass), m_vt.m_min.p.z, m_vt.m_max.p.z, m_cached_ctx.DepthWrite(),
+			m_cached_ctx.DepthRead(), static_cast<int>(m_cached_ctx.TEST.ZTST), static_cast<int>(m_conf.ps.zfloor));
 	if (!m_channel_shuffle_width)
 		g_gs_device->RenderHW(m_conf);
 	else

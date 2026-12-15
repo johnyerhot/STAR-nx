@@ -1,4 +1,6 @@
 // pcsx2gs.dll: the C interface of include/pcsx2gs_api.h over PCSX2's GS (docs/GS_PCSX2.md, phase 2).
+#include <map>
+#include <cstdarg>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -40,6 +42,10 @@
 #define PCSX2GS_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
+namespace pcsx2gs
+{
+    void ReadStartOptions(); // below: the options the game's start-up sets in the environment
+}
 namespace pcsx2gs
 {
     extern std::atomic<uint32_t> g_frame; // below; GSRendererHW::ApplyPreciseDepth starts its lines over each frame
@@ -516,6 +522,7 @@ namespace
         // as texture_first.
         pcsx2gs::SetTextureFolder(std::string(params->cache ? params->cache : ".") + "/no-texture-pack/SLPS-25217");
 
+        pcsx2gs::ReadStartOptions();
         Pcsx2Config::GSOptions options;
         options.UpscaleMultiplier = std::max(1.0f, params->scale);
         options.AspectRatio = params->stretch ? AspectRatioType::Stretch : AspectRatioType::R4_3;
@@ -525,6 +532,13 @@ namespace
         g_graphicsApi = GSRendererType::VK;
         ApplyOptions(options, params->options);
         options.Renderer = g_graphicsApi;
+        // STAR 2026-12-15 (tests): PS2X_PCSX2_SOFTWARE=1 = PCSX2's software renderer (the reference for what the
+        // hardware one draws wrong; it presents through the platform's preferred device).
+        if (const char *software = std::getenv("PS2X_PCSX2_SOFTWARE"); software && *software == '1')
+            options.Renderer = GSRendererType::SW;
+        // PS2X_PCSX2_TEX_BARRIERS=0/1 (tests): PCSX2's "override texture barriers" (-1 = the device's choice).
+        if (const char *barriers = std::getenv("PS2X_PCSX2_TEX_BARRIERS"); barriers && *barriers)
+            options.OverrideTextureBarriers = static_cast<s8>(std::atoi(barriers));
         if (g_customAspect > 0.0f && !params->stretch)
             options.AspectRatio = AspectRatioType::RAuto4_3_3_2;
         EmuConfig.CurrentCustomAspectRatio = g_customAspect;
@@ -556,7 +570,7 @@ namespace
         int w = 0, h = 0;
         GSgetInternalResolution(&w, &h);
         std::fprintf(stderr, "[pcsx2-gs] %s, scale %.0f (%dx%d), window %ux%u, options: %s\n",
-                     options.Renderer == GSRendererType::VK ? "Vulkan" : "DX11", options.UpscaleMultiplier, w, h,
+                     options.Renderer == GSRendererType::SW ? "Software" : options.Renderer == GSRendererType::VK ? "Vulkan" : "DX11", options.UpscaleMultiplier, w, h,
                      g_window.surface_width, g_window.surface_height, params->options ? params->options : "");
         return 1;
     }
@@ -1587,3 +1601,79 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID reserved)
     return TRUE;
 }
 #endif
+
+// STAR 2026-12-15 (tests): PS2X_PCSX2_DRAW_STATS=1 prints, for each field presented, how many draws GSRendererHW::Draw
+// was given and at which of its early returns (source line) any of them stopped: a draw missing from a picture shows
+// as a field with fewer draws or one more skip.
+namespace
+{
+    const bool g_drawStats = [] { const char *v = std::getenv("PS2X_PCSX2_DRAW_STATS"); return v && *v == '1'; }();
+    uint32_t g_statsFrame = 0, g_statsBegins = 0;
+    std::map<int, uint32_t> g_statsSkips;
+    void FlushDrawStats()
+    {
+        const uint32_t frame = pcsx2gs::g_frame.load(std::memory_order_relaxed);
+        if (frame == g_statsFrame)
+            return;
+        if (g_statsBegins)
+        {
+            std::string line = "[draws] field " + std::to_string(g_statsFrame) + " begins " + std::to_string(g_statsBegins);
+            for (const auto &[at, count] : g_statsSkips)
+                line += " skip@" + std::to_string(at) + "x" + std::to_string(count);
+            std::fprintf(stderr, "%s\n", line.c_str());
+        }
+        g_statsFrame = frame;
+        g_statsBegins = 0;
+        g_statsSkips.clear();
+    }
+}
+void StarDrawBegin()
+{
+    if (!g_drawStats)
+        return;
+    FlushDrawStats();
+    ++g_statsBegins;
+}
+void StarDrawSkip(int line)
+{
+    if (g_drawStats)
+        ++g_statsSkips[line];
+}
+// PS2X_PCSX2_DRAW_LOG=1 (with the statistics): one line per textured draw: what it reads and whether the
+// texture is used (req: colour, alpha).
+bool StarDrawLogOn()
+{
+    static const bool on = [] { const char *v = std::getenv("PS2X_PCSX2_DRAW_LOG"); return v && *v == '1'; }();
+    return on;
+}
+void StarDrawLog(const char *format, ...)
+{
+    char text[512];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    std::fprintf(stderr, "[draw] f%u %s\n", pcsx2gs::g_frame.load(std::memory_order_relaxed), text);
+}
+
+// STAR 2026-12-15: the options above are read from the environment when the program starts. Linked into the program
+// (the Switch) that is before main() has put the player's settings there (STAR's main: sharp shadows, self shadows,
+// shadow walls, precise depth off), and they were never seen: precise depth stayed on and the hallway's light strips
+// flickered with it. Read again when the GS opens, after main(); the F2 menu's changes come later and still apply.
+namespace pcsx2gs
+{
+    void ReadStartOptions()
+    {
+        const auto env = [](const char *name) { const char *v = std::getenv(name); return v && *v ? v : nullptr; };
+        const char *dof = env("PS2X_PCSX2_DOF"), *skip = env("PS2X_PCSX2_SKIP_DOF");
+        g_drawDof.store(!((dof && *dof == '0') || (skip && *skip == '1')), std::memory_order_relaxed);
+        if (const char *v = env("PS2X_PCSX2_TARGET_BOOST"))
+            g_targetBoost.store(std::clamp(static_cast<float>(std::atof(v)), 1.0f, 8.0f), std::memory_order_relaxed);
+        if (const char *v = env("PS2X_PCSX2_NO_SELF_SHADOW"))
+            g_noSelfShadow.store(*v == '1', std::memory_order_relaxed);
+        if (const char *v = env("PS2X_PCSX2_SHADOW_WALLS"))
+            g_shadowWalls.store(*v == '1', std::memory_order_relaxed);
+        if (const char *v = env("PS2X_PCSX2_PRECISE_DEPTH"))
+            g_preciseDepth.store(*v != '0', std::memory_order_relaxed);
+    }
+}

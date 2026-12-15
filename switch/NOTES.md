@@ -220,6 +220,21 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 - The crash report prints the heap bounds and the fault page's memory info. Allocator frames are skipped to name the
   real caller.
 
+- Hallway light strips flickered while walking (2026-12-15): the PCSX2 GS's start-up options (precise depth, target
+  boost / sharp shadows, no self shadow, shadow walls, DOF) were read from the environment by static initialisers.
+  Linked statically on the Switch they ran before main() put STAR's defaults and the player's settings there, so
+  precise depth stayed on (PC: off; the PC loads the GS with dlopen, after main) and its depth refit turned `zfloor`
+  off for the strips, whose depth ties with the wall then passed and failed frame by frame. Fix:
+  `pcsx2gs::ReadStartOptions()` at GS open (compat/Bridge.cpp). Measured with the picture recorder: 5-15 glow dips
+  per 350 pictures before, 0 after (two runs). NOTE: sharp shadows, self shadows off and shadow walls now really
+  apply on the Switch (they never did): watch shadows. Also on the exit: the window's lock and the nv close request
+  and free no longer block (star_switch.cpp wraps).
+- Flicker hunt tools (all off unless set): `PS2X_PCSX2_DRAW_STATS=1` (draws per field, early returns by line),
+  `PS2X_PCSX2_DRAW_LOG=1` (per draw: what it reads, texture/palette hashes, uploads, final GPU config with iip/zfloor
+  inputs), `PS2X_PCSX2_SOFTWARE=1` (PCSX2 software renderer, reference), `PS2X_PCSX2_TEX_BARRIERS=0/1`. Recorder on
+  the Switch: `--env PS2X_PCSX2_RING=1 --env PS2X_PCSX2_RING_SAVE_AT=55:sdmc:/switch/STAR/ring` (folder must exist),
+  then `bench.py --get STAR/ring:<dir>`.
+
 ## Next steps
 
 0. **Done 2026-12-13 late: item 1 below found the missing fps** (vblank catch-up, 29.67 fps at stock). Trace how-to:

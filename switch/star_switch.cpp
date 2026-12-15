@@ -391,7 +391,7 @@ extern "C" void nouveau_horizon_runtime_shutdown(void (*step)(const char *what))
 // nv's exit waits, with no limit, for the GPU service to give back nv's transfer memory (libnx _nvCleanup). At the fast
 // exit that wait is capped at 1.5 s: a block not given back is skipped by the next run's heap (initheap), a hang is not.
 static volatile bool g_exitNvNoWait = false;
-static volatile bool g_exitNvTmemGaveUp = false;
+static volatile int g_exitNvTmem = 0; // (1 given back, 2 not given back in time)
 extern "C" Result __real_tmemWaitForPermission(TransferMemory *t, Permission perm);
 extern "C" Result __wrap_tmemWaitForPermission(TransferMemory *t, Permission perm)
 {
@@ -402,11 +402,36 @@ extern "C" Result __wrap_tmemWaitForPermission(TransferMemory *t, Permission per
         MemoryInfo info{};
         u32 page = 0;
         if (R_FAILED(svcQueryMemory(&info, &page, reinterpret_cast<u64>(t->src_addr))) || (info.perm & perm) == perm)
+        {
+            g_exitNvTmem = 1;
             return 0;
+        }
         svcSleepThread(10'000'000);
     }
-    g_exitNvTmemGaveUp = true;
+    g_exitNvTmem = 2;
     return 0;
+}
+
+// The other wait in nv's exit: libnx's serviceClose sends the service a close request and waits for its answer, and a
+// GPU service still busy with this process's work did not answer (the exit stopped there once, 2026-12-15). From the
+// exit's closing thread close requests are not sent: the handle is closed right after, which tells the service all
+// the same, without a wait.
+static volatile Handle g_exitCloserThread = INVALID_HANDLE;
+// And the last: tmemClose hands nv's 8 MB back to malloc, whose lock a paused thread may hold (the exit stopped there
+// too). From the closing thread only the handle is closed; the memory goes with the process's heap.
+extern "C" Result __real_tmemClose(TransferMemory *t);
+extern "C" Result __wrap_tmemClose(TransferMemory *t)
+{
+    if (g_exitNvNoWait && g_exitCloserThread == threadGetCurHandle())
+        return tmemCloseHandle(t);
+    return __real_tmemClose(t);
+}
+extern "C" Result __real_svcSendSyncRequest(Handle session);
+extern "C" Result __wrap_svcSendSyncRequest(Handle session)
+{
+    if (g_exitNvNoWait && g_exitCloserThread == threadGetCurHandle() && *static_cast<const u16 *>(armGetTls()) == 2)
+        return 0; // (2: the close request's type, in the message's first half-word)
+    return __real_svcSendSyncRequest(session);
 }
 
 void starSwitchFastExit(void)
@@ -454,11 +479,15 @@ void starSwitchFastExit(void)
         // (g_exitNvNoWait, __wrap_tmemWaitForPermission). All of it on a thread of its own (a stack of its own:
         // malloc's lock may be held by a paused thread), left paused after 4 s; the exit goes on either way.
         g_exitNvNoWait = true;
+        // The window's lock may be held by a paused thread (the GS thread inside a present: the release waited on it
+        // for good, and so did __libnx_exit after it). Paused threads never run again, so whatever they hold is free.
+        __atomic_store_n(&nwindowGetDefault()->mutex, 0u, __ATOMIC_RELEASE);
         alignas(0x1000) static char nvExitStack[0x10000];
         static Thread nvExitThread;
         static volatile int nvExitStage = 0;
         static Result displayResult = 0;
         if (R_SUCCEEDED(threadCreate(&nvExitThread, [](void *) {
+                g_exitCloserThread = threadGetCurHandle();
                 nvExitStage = 1;
                 displayResult = nwindowReleaseBuffers(nwindowGetDefault());
                 nvExitStage = 2;
@@ -485,7 +514,7 @@ void starSwitchFastExit(void)
             }
             std::printf("[switch] exit: display %s (%#x), GPU sessions %s%s\n", nvExitStage >= 2 ? "released" : "STUCK",
                         displayResult, done ? "closed" : "still closing after 4 s (left paused)",
-                        g_exitNvTmemGaveUp ? ", nv transfer memory not given back" : ", nv transfer memory given back");
+                        g_exitNvTmem == 2 ? ", nv transfer memory not given back" : g_exitNvTmem == 1 ? ", nv transfer memory given back" : ", nv not closed yet");
             std::fflush(stdout);
             if (done)
                 threadClose(&nvExitThread);
