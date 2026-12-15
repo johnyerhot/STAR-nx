@@ -55,6 +55,60 @@ def put(ip, local, remote):
         sys.exit('the loader did not take %s: %r' % (remote, reply))
 
 
+def _reply_line(s):
+    line = b''
+    while not line.endswith(b'\n'):
+        c = s.recv(1)
+        if not c:
+            break
+        line += c
+    return line.decode(errors='replace').strip()
+
+
+def get(ip, remote, local):
+    """sdmc:/switch/<remote> into <local> through the loader (STARGET); the loader goes on waiting."""
+    with socket.create_connection((ip, PORT), timeout=30) as s:
+        s.sendall(('STARGET %s\n' % remote).encode())
+        head = _reply_line(s)
+        if not head.startswith('SIZE '):
+            sys.exit('the loader could not send %s: %r' % (remote, head))
+        size = int(head[5:])
+        got = 0
+        with open(local + '.part', 'wb') as f:
+            while got < size:
+                chunk = s.recv(min(1 << 20, size - got))
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+    if got != size:
+        os.remove(local + '.part')
+        sys.exit('%s: connection lost after %d of %d bytes' % (remote, got, size))
+    os.replace(local + '.part', local)
+
+
+def listing(ip, remote):
+    """[(bytes or -1 for a folder, name)] of sdmc:/switch/<remote> (STARLIST)."""
+    with socket.create_connection((ip, PORT), timeout=30) as s:
+        s.sendall(('STARLIST %s\n' % remote).encode())
+        out = []
+        while True:
+            line = _reply_line(s)
+            if line in ('END', 'ERR', ''):
+                return out
+            size, _, name = line.partition(' ')
+            out.append((int(size), name))
+
+
+def get_tree(ip, remote_dir, local_dir):
+    os.makedirs(local_dir, exist_ok=True)
+    for size, name in listing(ip, remote_dir):
+        if size == -1:
+            get_tree(ip, remote_dir + '/' + name, os.path.join(local_dir, name))
+        elif size >= 0:
+            get(ip, remote_dir + '/' + name, os.path.join(local_dir, name))
+
+
 def put_tree(ip, local_dir, remote_dir):
     for root, _, files in os.walk(local_dir):
         for f in sorted(files):
@@ -123,7 +177,23 @@ def main():
     p.add_argument('--put', action='append', default=[], metavar='LOCAL:REMOTE',
                    help='copy a file or folder to sdmc:/switch/REMOTE first (several allowed)')
     p.add_argument('--put-only', action='store_true', help='only copy the --put files, start nothing')
+    p.add_argument('--get', action='append', default=[], metavar='REMOTE:LOCAL',
+                   help='copy sdmc:/switch/REMOTE (a file, or a folder with its contents) here, then start nothing')
+    p.add_argument('--ls', action='append', default=[], metavar='REMOTE', help='list sdmc:/switch/REMOTE, then start nothing')
     a = p.parse_args()
+    for remote in a.ls:
+        for size, name in listing(a.ip, remote):
+            print('%12s  %s' % ('<dir>' if size == -1 else size, name))
+    for item in a.get:
+        remote, local = item.split(':', 1)
+        entries = listing(a.ip, remote)
+        if entries:  # a folder
+            get_tree(a.ip, remote, local)
+        else:
+            get(a.ip, remote, local)
+        print('got', 'sdmc:/switch/' + remote, '->', local, flush=True)
+    if a.ls or a.get:
+        return
     for item in a.put:
         local, remote = item.rsplit(':', 1)
         (put_tree if os.path.isdir(local) else put)(a.ip, local, remote)

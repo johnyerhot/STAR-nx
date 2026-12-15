@@ -12,6 +12,12 @@
 //
 // writes that file (folders made as needed; this loader's own .nro too: it takes effect at its next start), replies
 // OK and goes on waiting: PCSX2's resources/, settings, new loaders, without anyone at the Switch.
+//
+//   STARGET <path under sdmc:/switch/>\n    replies "SIZE <bytes>\n" and the file's bytes (or "ERR\n")
+//   STARLIST <folder under sdmc:/switch/>\n replies a line "<bytes> <name>" per entry ("-1 <name>" for a folder),
+//                                          then "END\n"
+//
+// (2026-12-15: save states, recorded pictures and logs back from the Switch, for tests on the PC)
 
 #include <switch.h>
 
@@ -22,6 +28,7 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
+#include <dirent.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -94,11 +101,97 @@ namespace
             mkdir(path.substr(0, at).c_str(), 0777);
     }
 
+    bool sendAll(int sock, const char *data, size_t size)
+    {
+        while (size > 0)
+        {
+            const ssize_t n = send(sock, data, size, 0);
+            if (n <= 0)
+                return false;
+            data += n;
+            size -= static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    // A path under sdmc:/switch/ from a request's rest (no absolute paths, no "..").
+    bool underSwitch(std::string relative, std::string &path)
+    {
+        while (!relative.empty() && relative.front() == ' ')
+            relative.erase(relative.begin());
+        while (!relative.empty() && (relative.back() == '\r' || relative.back() == ' '))
+            relative.pop_back();
+        if (relative.empty() || relative.front() == '/' || relative.find("..") != std::string::npos)
+            return false;
+        path = "sdmc:/switch/" + relative;
+        return true;
+    }
+
+    void sendFile(int client, const std::string &path)
+    {
+        FILE *f = std::fopen(path.c_str(), "rb");
+        struct stat st{};
+        if (!f || stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+        {
+            if (f)
+                std::fclose(f);
+            sendAll(client, "ERR\n", 4);
+            std::printf("cannot read %s\n", path.c_str());
+            return;
+        }
+        const std::string head = "SIZE " + std::to_string(static_cast<unsigned long long>(st.st_size)) + "\n";
+        sendAll(client, head.data(), head.size());
+        std::printf("sending %s, %llu bytes...\n", path.c_str(), static_cast<unsigned long long>(st.st_size));
+        consoleUpdate(nullptr);
+        static char buffer[256 * 1024];
+        size_t n = 0;
+        while ((n = std::fread(buffer, 1, sizeof(buffer), f)) > 0)
+            if (!sendAll(client, buffer, n))
+                break;
+        std::fclose(f);
+    }
+
+    void sendList(int client, const std::string &folder)
+    {
+        std::string out;
+        if (DIR *dir = opendir(folder.c_str()))
+        {
+            while (const dirent *entry = readdir(dir))
+            {
+                const std::string name = entry->d_name;
+                if (name == "." || name == "..")
+                    continue;
+                struct stat st{};
+                const bool ok = stat((folder + "/" + name).c_str(), &st) == 0;
+                const long long size = ok && S_ISDIR(st.st_mode) ? -1 : ok ? static_cast<long long>(st.st_size) : -2;
+                out += std::to_string(size) + " " + name + "\n";
+            }
+            closedir(dir);
+        }
+        out += "END\n";
+        sendAll(client, out.data(), out.size());
+    }
+
     // One request: true = STAR is set to start next (leave the loader).
     bool serve(int client, const char *self)
     {
         std::string line;
-        if (readLine(client, line) && line.rfind("STARFILE ", 0) == 0)
+        if (!readLine(client, line))
+            return false;
+        if (line.rfind("STARGET ", 0) == 0 || line.rfind("STARLIST ", 0) == 0)
+        {
+            const bool list = line.rfind("STARLIST ", 0) == 0;
+            std::string path;
+            if (!underSwitch(line.substr(list ? 9 : 8), path))
+                sendAll(client, "ERR\n", 4);
+            else if (list)
+                sendList(client, path);
+            else
+                sendFile(client, path);
+            consoleUpdate(nullptr);
+            return false;
+        }
+        if (line.rfind("STARFILE ", 0) == 0)
         {
             char *rest = nullptr;
             const unsigned long long bytes = std::strtoull(line.c_str() + 9, &rest, 10);

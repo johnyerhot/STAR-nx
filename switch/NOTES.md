@@ -137,9 +137,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 
 - Bench: `python3 -I switch/bench.py <switch-ip> --nro build-switch/bin/STAR.nro --bench 60 --walk
   [--env N=V] [--put L:R]`. Logs: `--logs <dir>` or `$STAR_NETLOGS` (default `netlogs/`).
-- **Loader reset:** hbloader runs each .nro in the same process, and a fast exit leaves GPU memory borrowed. STAR's
-  own `__libnx_initheap` starts the heap above it, but after about 3 runs the loader needs a full reset: close the
-  software from Home, start the homebrew menu holding R, start star-loader.
+- **Loader runs:** hbloader runs each .nro in the same process. Since 2026-12-15 the fast exit gives the GPU memory
+  back (see Crashes) and runs no longer pile up: 5 runs in a row on one loader start, the same 193 MB reclaimed each
+  time. Leave ~15 s between runs (a bench started while the last run is still closing gets no log).
+  `--get REMOTE:LOCAL` / `--ls REMOTE` pull files (save states, cards) from `sdmc:/switch/` without a run.
 - bench.py sends the prof_syms.txt next to the .nro; a copied .nro without one runs with the Switch's older symbols
   (fps right, profile names wrong). Copy prof_syms.txt along, or bench build-switch/bin/STAR.nro.
 - PC samples for one thread: `--env STAR_PROF_PCS=<thread name>`; map the addresses with
@@ -209,6 +210,13 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 - Crash in `nvInitialize`/`tmemCreate`/malloc, or no log at all: GPU memory from the previous run in the same process
   was still borrowed. Fix: STAR's own `__libnx_initheap` (switch/star_switch.cpp). `nvExit` at exit hangs, so the
   fast exit keeps the pause + unmap + `__libnx_exit` path.
+- Loader needed a reset after 3 runs (4th crashed in nv init): each run left ~635 MB with the GPU service, and the
+  heap had to start above it. Cause: the compositor still held the swapchain images, and nv's session was never
+  closed (STAR holds one nv reference, the GPU driver another; one `nvExit` closed nothing). Fix (fast exit):
+  NVK runtime shutdown, `nwindowReleaseBuffers` on the default window, `nvExit` until closed with libnx's wait for
+  the transfer memory capped (`--wrap=tmemWaitForPermission`), all on a helper thread with a 4 s limit. The
+  buffers' uncached mark stays; the next run's initheap takes it off (and flushes the range) and uses the memory.
+  `STAR_EXIT_GPU=0` = old exit. Exit log: `[switch] exit: display released (0), GPU sessions closed, ...`.
 - The crash report prints the heap bounds and the fault page's memory info. Allocator frames are skipped to name the
   real caller.
 

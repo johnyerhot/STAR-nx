@@ -241,6 +241,15 @@ extern "C" {
 extern char *fake_heap_start, *fake_heap_end;
 extern size_t __nx_heap_size;
 size_t g_heapSkipped = 0;
+size_t g_heapRecached = 0; // (earlier runs' GPU buffers, uncached mark taken off: initheap)
+// The blocks inside the heap that the system still held at the start (for the log: what an earlier run left).
+struct HeldBlock
+{
+    u64 offset, size;
+    u32 type, attr, perm;
+};
+HeldBlock g_heldBlocks[24];
+int g_heldCount = 0;
 
 void __libnx_initheap(void)
 {
@@ -276,8 +285,20 @@ void __libnx_initheap(void)
         u32 page = 0;
         if (R_FAILED(svcQueryMemory(&info, &page, at)) || info.size == 0)
             break;
-        if (info.perm != Perm_Rw || info.attr != 0)
+        // A GPU buffer an earlier run left behind is no longer the GPU's once that run closed nv (starSwitchFastExit),
+        // but its pages are still marked uncached, which is this process's own mark: taken off, the block is heap again.
+        if (info.perm == Perm_Rw && info.attr == MemAttr_IsUncached &&
+            R_SUCCEEDED(svcSetMemoryAttribute(reinterpret_cast<void *>(info.addr), info.size, MemAttr_IsUncached, 0)))
+        {
+            armDCacheFlush(reinterpret_cast<void *>(info.addr), info.size); // (no line may be left from before the mark)
+            g_heapRecached += info.size;
+        }
+        else if (info.perm != Perm_Rw || info.attr != 0)
+        {
             usable = std::min<u64>(info.addr + info.size, end);
+            if (g_heldCount < 24)
+                g_heldBlocks[g_heldCount++] = {info.addr - begin, info.size, info.type, info.attr, info.perm};
+        }
         at = info.addr + info.size;
     }
     if (end - usable < size / 2) // (never less than half of it)
@@ -302,9 +323,16 @@ void userAppInit(void)
     takeOwnArguments();
     startNetLog();
     nvInitialize(); // (after the log: a failure here is reported)
+    if (g_heapRecached)
+        std::printf("[switch] heap: %zu MB an earlier run left uncached made cached again\n", g_heapRecached >> 20);
     if (g_heapSkipped)
         std::printf("[switch] heap: the first %zu MB skipped (memory an earlier run left with the system)\n",
                     g_heapSkipped >> 20);
+    for (int i = 0; i < g_heldCount; ++i)
+        std::printf("[switch] heap: held at +%llu KB, %llu KB, type %#x attr %#x perm %#x\n",
+                    static_cast<unsigned long long>(g_heldBlocks[i].offset >> 10),
+                    static_cast<unsigned long long>(g_heldBlocks[i].size >> 10), g_heldBlocks[i].type, g_heldBlocks[i].attr,
+                    g_heldBlocks[i].perm);
     starProfStart(g_benchSeconds > 0);
     starProfRegisterThread(envGetMainThreadHandle());
     findDiscImage();
@@ -359,6 +387,28 @@ void starSwitchWindowUp(void)
 // is paused for good, their stacks unmapped, and libnx's exit runs without the destructors (raylib_nx.cpp closes the
 // audio thread first). The paused threads' kernel objects stay until the loader is quit: a few per run.
 extern "C" void __libnx_exit(int rc) __attribute__((noreturn));
+extern "C" void nouveau_horizon_runtime_shutdown(void (*step)(const char *what)); // the NVK SDK (libvulkan.a)
+// nv's exit waits, with no limit, for the GPU service to give back nv's transfer memory (libnx _nvCleanup). At the fast
+// exit that wait is capped at 1.5 s: a block not given back is skipped by the next run's heap (initheap), a hang is not.
+static volatile bool g_exitNvNoWait = false;
+static volatile bool g_exitNvTmemGaveUp = false;
+extern "C" Result __real_tmemWaitForPermission(TransferMemory *t, Permission perm);
+extern "C" Result __wrap_tmemWaitForPermission(TransferMemory *t, Permission perm)
+{
+    if (!g_exitNvNoWait)
+        return __real_tmemWaitForPermission(t, perm);
+    for (int i = 0; i < 150; ++i)
+    {
+        MemoryInfo info{};
+        u32 page = 0;
+        if (R_FAILED(svcQueryMemory(&info, &page, reinterpret_cast<u64>(t->src_addr))) || (info.perm & perm) == perm)
+            return 0;
+        svcSleepThread(10'000'000);
+    }
+    g_exitNvTmemGaveUp = true;
+    return 0;
+}
+
 void starSwitchFastExit(void)
 {
     starProfStop();
@@ -382,8 +432,70 @@ void starSwitchFastExit(void)
             info.addr == reinterpret_cast<u64>(t.stackMirror))
             svcUnmapMemory(t.stackMirror, t.stackMem, info.size);
     }
-    // (The GPU stays as it is: nvExit here waited forever for the GPU service to give back nv's transfer memory.
-    // The next STAR steps over that memory instead: __libnx_initheap below.)
+    // The GPU driver lets go of this run's buffers, so the loader's next run gets the heap back (2026-12-15: before,
+    // every buffer stayed with the GPU service, 635 MB more each run, and the fourth run after a loader reset crashed).
+    // NVK's nouveau_horizon_runtime_shutdown first (address spaces, buffer maps and handles, the gpu/map/fence
+    // sessions; no locks, the other threads are paused), then the display and nv itself below. What is left after
+    // that is the buffers' uncached mark, this process's own, which the next run's initheap takes off.
+    // STAR_EXIT_GPU=0: none of it (as before).
+    static const bool releaseGpu = [] { const char *v = std::getenv("STAR_EXIT_GPU"); return !(v && *v == '0'); }();
+    if (releaseGpu)
+    {
+        nouveau_horizon_runtime_shutdown([](const char *what) {
+            std::printf("[switch] exit: GPU %s\n", what);
+            std::fflush(stdout);
+        });
+        // That leaves the GPU service holding this process's client, every buffer of it, for as long as the compositor
+        // holds one of the swapchain's images (still queued on the window) or nv's sessions are open. So: the window's
+        // buffers go back first, then nvExit closes both of libnx's nv sessions (the second is a clone libnx keeps to
+        // itself). nv counts its users and closes on the last nvExit: userAppInit holds one, the GPU driver another
+        // (its shutdown leaves its own to us), so it is called until closed; calls past the last do nothing. nvExit
+        // then waits for the service to give back nv's transfer memory, with no limit: capped at the exit
+        // (g_exitNvNoWait, __wrap_tmemWaitForPermission). All of it on a thread of its own (a stack of its own:
+        // malloc's lock may be held by a paused thread), left paused after 4 s; the exit goes on either way.
+        g_exitNvNoWait = true;
+        alignas(0x1000) static char nvExitStack[0x10000];
+        static Thread nvExitThread;
+        static volatile int nvExitStage = 0;
+        static Result displayResult = 0;
+        if (R_SUCCEEDED(threadCreate(&nvExitThread, [](void *) {
+                nvExitStage = 1;
+                displayResult = nwindowReleaseBuffers(nwindowGetDefault());
+                nvExitStage = 2;
+                for (int i = 0; i < 4; ++i)
+                {
+                    nvExit();
+                    nvExitStage = 3 + i;
+                }
+            }, nullptr, nvExitStack, sizeof(nvExitStack), 0x2C, -2)) &&
+            R_SUCCEEDED(threadStart(&nvExitThread)))
+        {
+            std::printf("[switch] exit: closing thread started\n");
+            std::fflush(stdout);
+            // (each stage as it passes: a log that stops shows where)
+            bool done = false;
+            for (int waited = 0, shown = 0; !done && waited < 16; ++waited)
+            {
+                done = R_SUCCEEDED(waitSingleHandle(nvExitThread.handle, 250'000'000ull));
+                for (const int stage = nvExitStage; shown < stage; ++shown)
+                {
+                    std::printf("[switch] exit: stage %d passed\n", shown + 1);
+                    std::fflush(stdout);
+                }
+            }
+            std::printf("[switch] exit: display %s (%#x), GPU sessions %s%s\n", nvExitStage >= 2 ? "released" : "STUCK",
+                        displayResult, done ? "closed" : "still closing after 4 s (left paused)",
+                        g_exitNvTmemGaveUp ? ", nv transfer memory not given back" : ", nv transfer memory given back");
+            std::fflush(stdout);
+            if (done)
+                threadClose(&nvExitThread);
+            else
+            {
+                svcSetThreadActivity(nvExitThread.handle, ThreadActivity_Paused);
+                svcUnmapMemory(nvExitThread.stack_mirror, nvExitThread.stack_mem, nvExitThread.stack_sz);
+            }
+        }
+    }
     __libnx_exit(0);
 }
 

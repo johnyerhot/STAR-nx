@@ -129,7 +129,8 @@ sets them for a test run. A few:
    `--put LOCAL:REMOTE` copies a file or folder to `sdmc:/switch/REMOTE` first.
 3. The script follows the run's network log and prints the speed and the profile of each busy thread.
 
-After about three runs the loader needs a full restart (close it from the Home menu and start it again): each run
-leaves some GPU memory behind.
+The loader can run STAR any number of times in a row (leave a few seconds between runs). If it stops answering,
+restart it: close it from the Home menu and start it again. `--get REMOTE:LOCAL` and `--ls REMOTE` copy files from
+`sdmc:/switch/` back (save states, memory cards) without starting a run.
 
 Performance work, measurements and what was tried: [NOTES.md](NOTES.md).
