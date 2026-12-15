@@ -32,10 +32,18 @@ namespace ps2x::iop::detail
         constexpr uint8_t kAuthF7 = 0xF7u;
     }
 
+    VirtualMemoryCard::~VirtualMemoryCard()
+    {
+        stopWriter();
+    }
+
     void VirtualMemoryCard::attach(std::filesystem::path path, bool createIfMissing)
     {
+        stopWriter();
         if (m_file.is_open())
             m_file.close();
+        m_image.clear();
+        m_dirty.clear();
         m_path = std::move(path);
         m_create = createIfMissing;
         m_opened = false;
@@ -94,8 +102,114 @@ namespace ps2x::iop::detail
         }
         m_file.open(m_path, std::ios::binary | std::ios::in | std::ios::out);
         if (!m_file.is_open())
+        {
             std::fprintf(stderr, "[SIO2] ERROR: cannot open the memory card %s (%s)\n", m_path.string().c_str(), std::strerror(errno));
-        return m_file.is_open();
+            return false;
+        }
+        m_image.assign(kImageSize, uint8_t{0xFFu});
+        m_file.seekg(0);
+        m_file.read(reinterpret_cast<char *>(m_image.data()), static_cast<std::streamsize>(kImageSize));
+        if (!m_file)
+        {
+            std::fprintf(stderr, "[SIO2] ERROR: cannot read the memory card %s (%s)\n", m_path.string().c_str(), std::strerror(errno));
+            m_file.close();
+            m_image.clear();
+            return false;
+        }
+        m_dirty.assign(kPageCount, uint8_t{0u});
+        m_anyDirty = false;
+        m_stop = false;
+        m_writer = std::thread([this] { writerLoop(); });
+        return true;
+    }
+
+    void VirtualMemoryCard::markDirty(uint64_t address, size_t size)
+    {
+        if (size == 0u)
+            return;
+        const uint64_t first = address / kRawPageSize, last = (address + size - 1u) / kRawPageSize;
+        for (uint64_t page = first; page <= last && page < kPageCount; ++page)
+            m_dirty[static_cast<size_t>(page)] = 1u;
+        m_anyDirty = true;
+        m_lastWrite = std::chrono::steady_clock::now();
+    }
+
+    void VirtualMemoryCard::writerLoop()
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        for (;;)
+        {
+            if (m_anyDirty)
+            {
+                const auto due = m_lastWrite + kWriteDelay;
+                if (!m_stop && std::chrono::steady_clock::now() < due)
+                {
+                    m_wake.wait_until(lock, due);
+                    continue;
+                }
+                writeDirty(lock);
+                continue;
+            }
+            if (m_stop)
+                return;
+            m_wake.wait(lock);
+        }
+    }
+
+    // The changed pages, as runs, copied under the lock and written to the card file outside it (with one flush).
+    void VirtualMemoryCard::writeDirty(std::unique_lock<std::mutex> &lock)
+    {
+        std::vector<std::pair<uint64_t, std::vector<uint8_t>>> runs;
+        size_t bytes = 0u;
+        for (uint32_t page = 0; page < kPageCount;)
+        {
+            if (!m_dirty[page])
+            {
+                ++page;
+                continue;
+            }
+            const uint32_t first = page;
+            while (page < kPageCount && m_dirty[page])
+                m_dirty[page++] = 0u;
+            const uint64_t begin = uint64_t{kRawPageSize} * first, end = uint64_t{kRawPageSize} * page;
+            runs.emplace_back(begin, std::vector<uint8_t>(m_image.begin() + static_cast<std::ptrdiff_t>(begin),
+                                                          m_image.begin() + static_cast<std::ptrdiff_t>(end)));
+            bytes += static_cast<size_t>(end - begin);
+        }
+        m_anyDirty = false;
+        lock.unlock();
+        const auto start = std::chrono::steady_clock::now();
+        for (const auto &[address, data] : runs)
+        {
+            m_file.clear();
+            m_file.seekp(static_cast<std::streamoff>(address));
+            m_file.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+        }
+        m_file.flush();
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        // Log only (sweep L7): the game still got its ACKs, but a failed host write is not silent.
+        if (!m_file && m_ioErrors < 8u)
+        {
+            ++m_ioErrors;
+            std::fprintf(stderr, "[SIO2] ERROR: memory card %s: host write of %zu bytes failed\n", m_path.string().c_str(), bytes);
+        }
+        else
+            std::fprintf(stderr, "[SIO2] memory card %s: %zu KB written to the card file (%lld ms)\n", m_path.filename().string().c_str(),
+                         bytes / 1024u, ms);
+        lock.lock();
+    }
+
+    void VirtualMemoryCard::stopWriter()
+    {
+        if (!m_writer.joinable())
+            return;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_stop = true;
+        }
+        m_wake.notify_all();
+        m_writer.join(); // writes what is still changed first
+        m_stop = false;
     }
 
     void VirtualMemoryCard::read(uint64_t address, uint8_t *destination, size_t size)
@@ -104,9 +218,7 @@ namespace ps2x::iop::detail
         if (address >= kImageSize)
             return;
         const size_t available = static_cast<size_t>(std::min<uint64_t>(size, kImageSize - address));
-        m_file.clear();
-        m_file.seekg(static_cast<std::streamoff>(address));
-        m_file.read(reinterpret_cast<char *>(destination), static_cast<std::streamsize>(available));
+        std::copy_n(m_image.data() + address, available, destination); // (only this thread writes m_image)
     }
 
     void VirtualMemoryCard::write(uint64_t address, const uint8_t *source, size_t size)
@@ -114,17 +226,15 @@ namespace ps2x::iop::detail
         if (address >= kImageSize)
             return;
         const size_t available = static_cast<size_t>(std::min<uint64_t>(size, kImageSize - address));
-        m_file.clear();
-        m_file.seekp(static_cast<std::streamoff>(address));
-        m_file.write(reinterpret_cast<const char *>(source), static_cast<std::streamsize>(available));
-        m_file.flush();
-        // Log only (sweep L7): the game still gets its ACK, as before, but a failed host write is no longer silent.
-        if (!m_file && m_ioErrors < 8u)
+        bool wasDirty;
         {
-            ++m_ioErrors;
-            std::fprintf(stderr, "[SIO2] ERROR: memory card %s: host write of %zu bytes at 0x%llx failed\n",
-                         m_path.string().c_str(), available, static_cast<unsigned long long>(address));
+            std::lock_guard<std::mutex> lock(m_mutex);
+            std::copy_n(source, available, m_image.data() + address);
+            wasDirty = m_anyDirty;
+            markDirty(address, available);
         }
+        if (!wasDirty) // (a writer already waiting for the card to go quiet looks at m_lastWrite again itself)
+            m_wake.notify_one();
     }
 
     void VirtualMemoryCard::eraseBlock(uint64_t address)
