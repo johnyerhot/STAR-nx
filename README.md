@@ -19,9 +19,13 @@ Versions are marked with git tags. There are no release downloads.
 
 ## Status
 
-- Plays from boot to in-game. Docked at stock clocks (CPU 1020 MHz): **29.7 of the game's 30 frames a second**.
-  Handheld: about 29.2. No overclock needed.
-- The intro movie plays at full speed with sound (the video is decoded natively with libmpeg2).
+- Plays from boot to in-game. Memory card saves work (saving takes about 10 seconds, the game's own pace).
+- Speed at stock clocks (CPU 1020 MHz, no overclock): most places run at or near the game's full 30 frames a second
+  (measured in handheld mode: a tunnel 29.97, the boat area 29.8, a fight about 29). The heaviest room found so far
+  runs at about 26.
+- Input lag: a turn with the right stick is drawn about 85-100 ms after the stick moves, in the heaviest room (up to
+  ~250 ms before 0.2.0).
+- The intro movie plays at full speed with sound (decoded natively with libmpeg2) and can be skipped.
 - Not tested yet: the prologue and ending movies, a full play-through.
 
 ## What you need
@@ -61,6 +65,8 @@ Switch defaults: the PS2's own resolution, the game's own 30 fps).
 - STAR's in-game menu (F2 on the PC) is not reachable on the Switch yet: change settings in `STAR settings.ini`.
 - Start STAR in full-RAM mode (hold R on a game), not from the album: the album applet doesn't have the memory.
 - A `.chd` disc image hitches; convert it to an `.iso` once (`chdman extractdvd -i game.chd -o game.iso`).
+- Heavy rooms run below 30 frames a second (about 26 in the worst one found), and now and then a split-second hitch.
+- Graphics glitches can still turn up (one seen: a flicker in a sunray from a hole in a ceiling). Reports are welcome.
 - Everything listed in STAR's own known issues applies too ([README-STAR-PC.md](README-STAR-PC.md)).
 
 ## Credits

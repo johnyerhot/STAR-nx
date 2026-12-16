@@ -149,6 +149,25 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   Tried, worse (reverted): g_guestJumpSerial as a relaxed global instead of thread_local (removes the
   __aarch64_read_tp call per guest call, but 25.55/25.53/25.63; perhaps a shared cache line).
 
+  **Input lag (2026-12-16, afd8873, 52b2472).** Heavy room, right stick turns (bench `--lag`: 2 s still, 1 s right,
+  2 s still, 1 s left; `--lag-right` / `--lag-left` one way only; the view swings onto walls then, so use `--lag`).
+  Measure: `STAR_LAG_TRACE=1` prints on the steady clock: T = the walk hook (pad x, yaw), V = the camera a 3D job
+  draws with (frame_double prepare), K/S/E = VIF job hand-over/start/end, J = a 3D job ran (its frame number),
+  D = that number's marker went through the renderer, W = the worker's wait. Input -> D per turn from the log alone
+  (no pictures needed). Pictures: PS2X_PCSX2_RING_SIZE=160x120 + RING_COUNT=2500, list.txt has each picture's
+  `job N`; the slide of the view between pictures (column profile) gives the first moved picture.
+  Found: the renderer is slower than the game in the room's wide views and the GIF queue (64 chunks / 150 ms) let the
+  game run 3-4 frames ahead: ~45 ms each, turns ~250 ms in those views (~1 in 3-7 turns) against ~90 elsewhere.
+  Fix: each 3D job is numbered in enqueue and a marker (kind 20) carries the number through the renderer
+  (noteFrameDrawn); the worker holds a 3D job until the renderer is at most PS2X_GS_FRAMES_AHEAD frames behind
+  (default 1; 0 = fully caught up; -1 = off), at most 100 ms. Input -> drawn: left 92 / right 98 ms (off: 90 / 256);
+  fps 26.18/26.12 (off 26.02). 0 ahead: 21.8 fps and slower (113-122 ms). Early turn (default; STAR_EARLY_TURN=0
+  off): the stick's yaw is added before the frame's logic, one frame (~38 ms) sooner. Tried, worse: waiting for the
+  renderer before the pad read (the game builds a frame's lists during the next frame, so it held back the wrong
+  frame: 25.55 fps, right turns 128 ms). Left: ~20 ms to the pad read, ~30 the game's own frame of delay, ~30 VU,
+  15-45 drawing. Next lever: a stick live view (turn each job's camera by the stick at prepare time, like the
+  mouse's low-delay look; the in-view margins must carry over).
+
 ## Measuring
 
 - Bench: `python3 -I switch/bench.py <switch-ip> --nro build-switch/bin/STAR.nro --bench 60 --walk
