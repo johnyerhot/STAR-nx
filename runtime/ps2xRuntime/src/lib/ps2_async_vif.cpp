@@ -56,6 +56,7 @@ namespace ps2x::asyncvif
             uint64_t tag = 0u; // STAR: setJobTag
             long long queuedNs = 0; // STAR: currentJobQueuedNs
             std::vector<uint8_t> note; // STAR: setJobNoteProvider
+            uint32_t frame = 0u; // STAR: a 3D frame's number (noteFrameDrawn), 0 for other jobs
         };
         std::atomic<uint64_t> s_jobTag{0u};
         uint64_t s_currentJobTag = 0u; // the worker's
@@ -288,10 +289,26 @@ namespace ps2x::asyncvif
         std::vector<long long> s_passStarts;          // the worker's (setPassStarts)
         std::atomic<double> s_batchMs{0.0};
         // noteFrameDrawn: the 3D frames' jobs numbered (worker) and the newest one through the renderer (GS thread)
-        uint32_t s_frameJobs = 0u;
+        std::atomic<uint32_t> s_frameJobs{0u}; // the game thread's (enqueue)
         std::atomic<uint32_t> s_frameDrawn{0u};
         std::mutex s_frameDrawnMutex;
         std::condition_variable s_frameDrawnCv;
+        int framesAhead()
+        {
+            static const int ahead = []
+            { const char *v = std::getenv("PS2X_GS_FRAMES_AHEAD"); return v && *v ? std::clamp(std::atoi(v), -1, 64) : 1; }();
+            return ahead;
+        }
+        // until the renderer has drawn all frames before `frame` but the last framesAhead(), at most `ms`
+        void waitFrameDrawn(uint32_t frame, int ms)
+        {
+            const int ahead = framesAhead();
+            if (ahead < 0 || frame <= static_cast<uint32_t>(ahead) + 1u)
+                return;
+            std::unique_lock<std::mutex> lock(s_frameDrawnMutex);
+            s_frameDrawnCv.wait_for(lock, std::chrono::milliseconds(ms), [&]
+                                    { return s_frameDrawn.load(std::memory_order_acquire) + static_cast<uint32_t>(ahead) + 1u >= frame; });
+        }
 
         // notePictureStart / notePictureReady / pictureTimes: the last pictures of helper passes, by id
         struct PictureTime
@@ -1042,21 +1059,11 @@ namespace ps2x::asyncvif
                 // until the renderer has drawn all but the last PS2X_GS_FRAMES_AHEAD frames before it (default 1: it
                 // may draw the frame before while this one runs; 0: it has drawn them all; -1 = no limit), at most
                 // 100 ms.
-                uint32_t frameJob = 0u;
-                if (std::any_of(job.items.begin(), job.items.end(), [](const Item &item)
-                                { return item.kind == ItemKind::Vif1 && item.data.size() >= 4096u; }))
+                const uint32_t frameJob = job.frame;
+                if (frameJob != 0u)
                 {
-                    frameJob = ++s_frameJobs;
-                    static const int ahead = []
-                    { const char *v = std::getenv("PS2X_GS_FRAMES_AHEAD"); return v && *v ? std::clamp(std::atoi(v), -1, 64) : 1; }();
-                    if (ahead >= 0 && frameJob > static_cast<uint32_t>(ahead) + 1u)
-                    {
-                        std::unique_lock<std::mutex> lock(s_frameDrawnMutex);
-                        s_frameDrawnCv.wait_for(lock, std::chrono::milliseconds(100), [&]
-                                                { return s_frameDrawn.load(std::memory_order_acquire) + static_cast<uint32_t>(ahead) + 1u >= frameJob; });
-                        lock.unlock();
-                        lagTrace('W', frameJob, s_frameDrawn.load(std::memory_order_relaxed));
-                    }
+                    waitFrameDrawn(frameJob, 100);
+                    lagTrace('W', frameJob, s_frameDrawn.load(std::memory_order_relaxed));
                 }
                 execute(job.items);
                 if (memory.m_gifArbiter)
@@ -1845,6 +1852,7 @@ namespace ps2x::asyncvif
             if (item.kind == ItemKind::Vif1 && item.data.size() >= 4096u)
             {
                 job.tag = s_jobTag.exchange(0u, std::memory_order_relaxed); // STAR: the game thread's tag for this frame
+                job.frame = s_frameJobs.fetch_add(1u, std::memory_order_relaxed) + 1u;
                 if (s_jobNoteProvider)
                     s_jobNoteProvider(job.note);
                 if (static const bool when = std::getenv("STAR_VIEW_WHEN") != nullptr; when)
