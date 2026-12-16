@@ -397,6 +397,83 @@ namespace star
         void checkApply(uint8_t *r, R5900Context *c, PS2Runtime *p) { checked<&g_applyMatrix>(&applyMatrix, "ApplyMatrix", kApplyMatrix, 16u, r, c, p); }
     }
 
+    // libgcc's __fixunssfdi (float -> unsigned 64-bit), STAR 2026-12-16: the game's build does it through the soft
+    // double routines (fptodp, dpcmp, dpmul, dptoul, floatdidf, dpadd, dpsub: a dozen guest calls), ~2.7% of the game
+    // thread in the hallway with the bugs. Its steps: d = $f12 as a double; d < 0 -> 0; else hi = (u32)(d * 2^-32),
+    // lo = d - hi * 2^32, result hi << 32 | lo. For a finite float in [0, 2^64) every step is exact: the result is the
+    // value truncated. NaN, infinities (the EE has none, but the soft routines read the bits) and 2^64 or more go to
+    // the generated code. Same result in $v0 (64 bits) and the same saved registers; the scratch registers and the
+    // stack below $sp the routines leave behind differ (no caller reads them). STAR_NATIVE_SOFTFLOAT=0: the generated
+    // code; STAR_NATIVE_SOFTFLOAT_CHECK=1: both, $v0 compared (a count of differences once a second).
+    namespace
+    {
+        constexpr uint32_t kFixunssfdi = 0x11f650u;
+        PS2Runtime::RecompiledFunction g_fixunssfdi = nullptr;
+        bool nativeFixunssfdi(const R5900Context *ctx, uint64_t &out)
+        {
+            const float f = ctx->f[12];
+            if (!(f >= 0.0f) || !(f < 18446744073709551616.0f)) // NaN, negative, too large
+            {
+                if (f < 0.0f) // (negative, -inf included: the d < 0 branch returns 0)
+                {
+                    out = 0u;
+                    return true;
+                }
+                return false;
+            }
+            out = static_cast<uint64_t>(f);
+            return true;
+        }
+        void fixunssfdi(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            uint64_t value;
+            if (ctx->pc != kFixunssfdi || !nativeFixunssfdi(ctx, value))
+                return g_fixunssfdi(rdram, ctx, runtime);
+            SET_GPR_U64(ctx, 2, value);
+            ctx->in_delay_slot = false;
+            ctx->pc = GPR_U32(ctx, 31);
+        }
+        void checkFixunssfdi(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            uint64_t value;
+            const bool native = ctx->pc == kFixunssfdi && nativeFixunssfdi(ctx, value);
+            const float in = ctx->f[12];
+            const uint32_t ret = GPR_U32(ctx, 31);
+            g_fixunssfdi(rdram, ctx, runtime);
+            static uint64_t calls = 0, differ = 0;
+            static long long last = 0;
+            const bool returned = ctx->pc == ret; // (not when it yielded at a checkpoint: it ends later)
+            calls += returned;
+            if (native && returned && GPR_U64(ctx, 2) != value)
+            {
+                if (++differ <= 20)
+                    std::printf("[native softfloat] __fixunssfdi(%.9g) differs: guest %llx native %llx\n", static_cast<double>(in),
+                                static_cast<unsigned long long>(GPR_U64(ctx, 2)), static_cast<unsigned long long>(value));
+            }
+            const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (now - last >= 1000)
+            {
+                std::printf("[native softfloat] check: %llu calls, %llu differ\n", static_cast<unsigned long long>(calls),
+                            static_cast<unsigned long long>(differ));
+                last = now;
+                calls = 0;
+            }
+        }
+    }
+
+    bool installNativeSoftFloat(PS2Runtime &runtime)
+    {
+        const char *on = std::getenv("STAR_NATIVE_SOFTFLOAT");
+        if ((on && *on == '0') || !runtime.hasFunction(kFixunssfdi))
+            return false;
+        g_fixunssfdi = runtime.lookupFunction(kFixunssfdi);
+        const char *check = std::getenv("STAR_NATIVE_SOFTFLOAT_CHECK");
+        const bool checked = check && *check == '1';
+        runtime.replaceFunction(kFixunssfdi, checked ? &checkFixunssfdi : &fixunssfdi);
+        std::printf("[native softfloat] __fixunssfdi native%s\n", checked ? " (checked against the generated code)" : "");
+        return true;
+    }
+
     bool installNativeVu0(PS2Runtime &runtime)
     {
         const char *on = std::getenv("STAR_NATIVE_VU0");

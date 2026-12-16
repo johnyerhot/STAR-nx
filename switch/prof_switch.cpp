@@ -191,7 +191,7 @@ namespace
                 // time including callees (each function once a sample, anywhere on the frame-pointer chain)
                 std::vector<std::pair<uint32_t, uint32_t>> incl(ts.incl.begin(), ts.incl.end());
                 std::sort(incl.begin(), incl.end(), [](auto &a, auto &b) { return a.second > b.second; });
-                for (size_t i = 0; i < incl.size() && i < 60; ++i)
+                for (size_t i = 0; i < incl.size() && i < 250; ++i)
                     std::printf("[prof-incl] %5.1f%% %s\n", 100.0 * incl[i].second / static_cast<double>(ts.samples), symbolName(incl[i].first));
                 ts.incl.clear();
             }

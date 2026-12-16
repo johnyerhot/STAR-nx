@@ -3402,6 +3402,7 @@ namespace star
         if (installNativeMpeg(runtime))
             std::printf("[STAR] movies: native MPEG decode (STAR_NATIVE_MPEG=1)\n");
         installNativeVu0(runtime);
+        installNativeSoftFloat(runtime);
         if (const char *dump = std::getenv("STAR_MPEG_DUMP"); dump && *dump)
         {
             for (const char *p = dump; *p;)
