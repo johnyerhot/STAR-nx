@@ -2387,6 +2387,8 @@ void GSState::Flush(GSFlushReason reason)
 	ResetDrawBufferIdx();
 }
 
+void StarDrawFlush(unsigned reason, unsigned dirty, unsigned vertices, unsigned prim, unsigned primFrom, unsigned primTo); // STAR (tests): Bridge.cpp, PS2X_PCSX2_DRAW_STATS=1
+
 void GSState::FlushDraw(GSFlushReason reason)
 {
 	FlushWrite();
@@ -2423,6 +2425,33 @@ void GSState::FlushDraw(GSFlushReason reason)
 				return;
 		}
 		m_state_flush_reason = reason;
+		StarDrawFlush(reason, m_dirty_gs_regs, m_index->tail, m_prev_env.PRIM.PRIM, m_prev_env.PRIM.U32[0], m_env.PRIM.U32[0]);
+		{
+			// STAR (tests): both contexts' registers at a flush where only PRIM's context bit changed (1 in 997, 12 lines).
+			static const bool on = [] { const char* v = std::getenv("PS2X_PCSX2_DRAW_STATS"); return v && *v == '1'; }();
+			static u32 seen = 0, printed = 0;
+			if (on && ((m_prev_env.PRIM.U32[0] ^ m_env.PRIM.U32[0]) & 0x7ff) == 0x200 && (++seen % 997) == 0 && printed < 12)
+			{
+				++printed;
+				for (int c = 0; c < 2; ++c)
+				{
+					const GSDrawingContext& x = m_env.CTXT[c];
+					std::fprintf(stderr, "[ctx%d] prim %03x->%03x verts %u XYOFFSET %llx TEX0 %llx TEX1 %llx CLAMP %llx SCISSOR %llx ALPHA %llx TEST %llx FBA %llx FRAME %llx ZBUF %llx\n",
+						c, m_prev_env.PRIM.U32[0] & 0x7ff, m_env.PRIM.U32[0] & 0x7ff, m_index->tail,
+						(unsigned long long)x.XYOFFSET.U64, (unsigned long long)x.TEX0.U64, (unsigned long long)x.TEX1.U64,
+						(unsigned long long)x.CLAMP.U64, (unsigned long long)x.SCISSOR.U64, (unsigned long long)x.ALPHA.U64,
+						(unsigned long long)x.TEST.U64, (unsigned long long)x.FBA.U64, (unsigned long long)x.FRAME.U64,
+						(unsigned long long)x.ZBUF.U64);
+				}
+				std::fprintf(stderr, "[ctxenv] COLCLAMP %u DTHE %u PABE %u rgba", m_env.COLCLAMP.CLAMP, m_env.DTHE.DTHE, m_env.PABE.PABE);
+				for (u32 k = 0; k < m_index->tail && k < 6; ++k)
+				{
+					const GSVertex& vv = m_vertex->buff[m_index->buff[k]];
+					std::fprintf(stderr, " %02x%02x%02x%02x/z%x", vv.RGBAQ.R, vv.RGBAQ.G, vv.RGBAQ.B, vv.RGBAQ.A, vv.XYZ.Z);
+				}
+				std::fprintf(stderr, "\n");
+			}
+		}
 
 		// Used to prompt the current draw that it's modifying its own CLUT.
 		CheckCLUTValidity(m_prev_env.PRIM.PRIM);

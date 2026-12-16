@@ -35,6 +35,200 @@ namespace
     }
 }
 
+namespace
+{
+    // STAR 2026-12-16: shadow volume triangles grouped by drawing context (PS2X_GIF_VOLUME_BATCH=1; 2 = also
+    // statistics every 2 s; 0 = off). Shadow Tower Abyss counts its shadow volumes in a small buffer. VU1 sends each
+    // volume as a row of small packets, one triangle strip each (tag: PACKED, PRE, PRIM 0x004, registers XYZF2/XYZ2
+    // and A+D writes of PRMODE), and before each vertex picks the next triangle's context by its facing: PRMODE 0x40
+    // (context 1: blend Cs + Cd, front faces) or 0x240 (context 2: Cd - Cs, back faces). PCSX2 ends its draw at every
+    // context change: in the hallway (eight creatures, ~300 faces each) ~2,500 draws a frame, the GS thread ~95% busy
+    // and ~13 fps. The count is a sum, so the same triangles with all the context-1 ones first (each group in its
+    // order) give the same count unless it clamps (at 0 or at 31 steps; adding first never reaches 0 earlier). A run
+    // of such packets (consecutive in a chunk; any other packet, the creature's owner label among them, ends it) goes
+    // to the GS as one packet: PRMODE 0x40 and its triangles as a list, PRMODE 0x240 and its triangles, then the
+    // run's last PRMODE again. A strip's triangle is drawn at a vertex without ADC once two are queued, with the
+    // PRMODE written last; a packet with anything else (other registers, other A+D, an unknown context) is passed on
+    // as it is.
+    int volumeBatchMode()
+    {
+        static const int mode = [] { const char *v = std::getenv("PS2X_GIF_VOLUME_BATCH"); return v && *v ? std::atoi(v) : 0; }();
+        return mode;
+    }
+    struct VolumeBatch
+    {
+        std::vector<uint8_t> tris[2]; // 16-byte vertex records, three a triangle, by context (0x40, 0x240)
+        uint32_t vertexReg = 0u;      // 0x4 XYZF2 or 0x5 XYZ2 (one kind a run)
+        uint64_t mode = ~uint64_t(0); // PRMODE now (~0: not known)
+        uint32_t packets = 0u;
+        uint32_t mxcsr = 0u;
+        int path = -1;
+        // statistics
+        uint64_t statRuns = 0, statPackets = 0, statTriangles = 0, statSwitches = 0, statPassed = 0;
+        long long statSince = 0;
+    };
+    // Adds the packet's triangles to the batch; false (batch unchanged) if it is not a volume strip packet.
+    bool addVolumePacket(VolumeBatch &batch, const uint8_t *data, uint32_t size, uint32_t &switches)
+    {
+        if (size < 32u)
+            return false;
+        uint64_t lo, hi;
+        std::memcpy(&lo, data, 8);
+        std::memcpy(&hi, data + 8, 8);
+        const uint32_t nloop = static_cast<uint32_t>(lo & 0x7FFFu);
+        uint32_t nreg = static_cast<uint32_t>((lo >> 60) & 0xFu);
+        if (nreg == 0u)
+            nreg = 16u;
+        if (!((lo >> 15) & 1u) || !((lo >> 46) & 1u) || ((lo >> 47) & 0x7FFu) != 0x004u || ((lo >> 58) & 3u) != 0u || nloop == 0u ||
+            16u + nloop * nreg * 16u > size)
+            return false;
+        uint32_t vertexReg = batch.vertexReg;
+        uint64_t mode = batch.mode;
+        size_t added[2] = {batch.tris[0].size(), batch.tris[1].size()};
+        const uint8_t *queue[2] = {nullptr, nullptr};
+        uint32_t queued = 0u;
+        uint64_t lastContext = ~uint64_t(0);
+        switches = 0u;
+        auto fail = [&] {
+            batch.tris[0].resize(added[0]);
+            batch.tris[1].resize(added[1]);
+            return false;
+        };
+        for (uint32_t q = 0; q < nloop * nreg; ++q)
+        {
+            const uint32_t reg = static_cast<uint32_t>((hi >> (4u * (q % nreg))) & 0xFu);
+            const uint8_t *record = data + 16u + q * 16u;
+            uint64_t d0, d1;
+            std::memcpy(&d0, record, 8);
+            std::memcpy(&d1, record + 8, 8);
+            if (reg == 0xEu)
+            {
+                if ((d1 & 0xFFu) != 0x1Bu || (d0 != 0x40u && d0 != 0x240u)) // PRMODE only, the two contexts
+                    return fail();
+                mode = d0;
+            }
+            else if (reg == 0x4u || reg == 0x5u)
+            {
+                if (vertexReg == 0u)
+                    vertexReg = reg;
+                else if (reg != vertexReg)
+                    return fail();
+                const bool adc = (d1 >> 47) & 1u;
+                if (queued == 2u && !adc)
+                {
+                    if (mode == ~uint64_t(0))
+                        return fail();
+                    const int context = mode == 0x240u ? 1 : 0;
+                    switches += lastContext != ~uint64_t(0) && lastContext != mode;
+                    lastContext = mode;
+                    std::vector<uint8_t> &out = batch.tris[context];
+                    const size_t at = out.size();
+                    out.resize(at + 48u);
+                    std::memcpy(out.data() + at, queue[0], 16);
+                    std::memcpy(out.data() + at + 16, queue[1], 16);
+                    std::memcpy(out.data() + at + 32, record, 16);
+                    for (int v = 0; v < 3; ++v) // every vertex of a list draws: no ADC
+                        out[at + 16u * v + 13u] &= 0x7Fu;
+                }
+                if (queued < 2u)
+                    queue[queued++] = record;
+                else
+                {
+                    queue[0] = queue[1];
+                    queue[1] = record;
+                }
+            }
+            else if (reg != 0xFu) // NOP
+                return fail();
+        }
+        batch.vertexReg = vertexReg;
+        batch.mode = mode;
+        ++batch.packets;
+        return true;
+    }
+    // The run as one GIF packet, through process; the batch emptied.
+    template <typename Process>
+    void flushVolumeBatch(VolumeBatch &batch, std::vector<uint8_t> &out, Process &&process)
+    {
+        if (batch.packets == 0u)
+            return;
+        out.clear();
+        auto tag = [&](uint64_t lo, uint64_t hi) {
+            const size_t at = out.size();
+            out.resize(at + 16u);
+            std::memcpy(out.data() + at, &lo, 8);
+            std::memcpy(out.data() + at + 8, &hi, 8);
+        };
+        auto prmode = [&](uint64_t value) {
+            tag(1u | (uint64_t(1u) << 60), 0xEu); // NLOOP 1, PACKED, NREG 1, A+D
+            const size_t at = out.size();
+            out.resize(at + 16u);
+            const uint64_t addr = 0x1Bu;
+            std::memcpy(out.data() + at, &value, 8);
+            std::memcpy(out.data() + at + 8, &addr, 8);
+        };
+        uint64_t mode = ~uint64_t(0);
+        for (int context = 0; context < 2; ++context)
+        {
+            const std::vector<uint8_t> &tris = batch.tris[context];
+            if (tris.empty())
+                continue;
+            mode = context ? 0x240u : 0x40u;
+            prmode(mode);
+            const size_t vertices = tris.size() / 16u;
+            for (size_t first = 0; first < vertices;)
+            {
+                const size_t count = std::min<size_t>(vertices - first, 32766u); // NLOOP 15 bits, whole triangles
+                // NLOOP count, PRE, PRIM 0x003 (triangle list; its attributes come from PRMODE), PACKED, NREG 1
+                tag(count | (uint64_t(1u) << 46) | (uint64_t(3u) << 47) | (uint64_t(1u) << 60), batch.vertexReg);
+                out.insert(out.end(), tris.begin() + first * 16u, tris.begin() + (first + count) * 16u);
+                first += count;
+            }
+        }
+        if (batch.mode != mode && batch.mode != ~uint64_t(0))
+            prmode(batch.mode);
+        if (!out.empty())
+        {
+            // EOP on the last tag: walk the tags
+            size_t at = 0, last = 0;
+            while (at < out.size())
+            {
+                uint64_t lo;
+                std::memcpy(&lo, out.data() + at, 8);
+                last = at;
+                at += 16u + static_cast<size_t>(lo & 0x7FFFu) * 16u;
+            }
+            out[last + 1] |= 0x80u;
+            process(out.data(), static_cast<uint32_t>(out.size()), batch.mxcsr, batch.path);
+        }
+        batch.statRuns += 1;
+        batch.statPackets += batch.packets;
+        batch.statTriangles += (batch.tris[0].size() + batch.tris[1].size()) / 48u;
+        batch.tris[0].clear();
+        batch.tris[1].clear();
+        batch.vertexReg = 0u;
+        batch.mode = ~uint64_t(0);
+        batch.packets = 0u;
+    }
+    void volumeBatchStats(VolumeBatch &batch)
+    {
+        if (volumeBatchMode() < 2)
+            return;
+        const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (batch.statSince == 0)
+            batch.statSince = now;
+        else if (now - batch.statSince >= 2000000000ll)
+        {
+            std::fprintf(stderr, "[volbatch] 2 s: %llu runs of %llu packets, %llu triangles, context changes in them %llu, volume-like packets passed on %llu\n",
+                         static_cast<unsigned long long>(batch.statRuns), static_cast<unsigned long long>(batch.statPackets),
+                         static_cast<unsigned long long>(batch.statTriangles), static_cast<unsigned long long>(batch.statSwitches),
+                         static_cast<unsigned long long>(batch.statPassed));
+            batch.statRuns = batch.statPackets = batch.statTriangles = batch.statSwitches = batch.statPassed = 0;
+            batch.statSince = now;
+        }
+    }
+}
+
 void ps2xGsReleaseStall();
 bool ps2xGsStallNeedsRelease();
 void ps2xGsLendBegin(const uint8_t *data, size_t size); // gs_threaded_backend.cpp
@@ -745,15 +939,48 @@ namespace ps2x::asyncvif
                 static const double chunkLog = [] { const char *v = std::getenv("PS2X_GIF_CHUNK_LOG"); return v && *v ? std::atof(v) : 0.0; }();
                 const long long chunkStart = chunkLog > 0.0 ? steadyNs() : 0;
                 ps2xGsLendBegin(chunk.data.data(), chunk.data.size());
-                for (const GifPacketRef &packet : chunk.packets)
-                {
+                const bool batchVolumes = volumeBatchMode() > 0 && s_gifProcessor;
+                static thread_local VolumeBatch volumes;
+                static thread_local std::vector<uint8_t> volumeOut;
+                const auto process = [](const uint8_t *data, uint32_t size, uint32_t mxcsr, int path) {
                     // (only on a change: on ARM, sse2neon's _mm_setcsr writes FPCR through fesetround, slow even when
                     // the mode stays; reading it is cheap)
-                    if (_mm_getcsr() != packet.mxcsr)
-                        _mm_setcsr(packet.mxcsr);
-                    g_gsTracePath = packet.path;
+                    if (_mm_getcsr() != mxcsr)
+                        _mm_setcsr(mxcsr);
+                    g_gsTracePath = path;
                     if (s_gifProcessor)
-                        s_gifProcessor(chunk.data.data() + packet.offset, packet.size);
+                        s_gifProcessor(data, size);
+                };
+                for (const GifPacketRef &packet : chunk.packets)
+                {
+                    const uint8_t *data = chunk.data.data() + packet.offset;
+                    if (batchVolumes)
+                    {
+                        if (volumes.packets == 0u)
+                        {
+                            volumes.mxcsr = packet.mxcsr;
+                            volumes.path = packet.path;
+                        }
+                        uint32_t switches = 0u;
+                        if (packet.mxcsr == volumes.mxcsr && packet.path == volumes.path && addVolumePacket(volumes, data, packet.size, switches))
+                        {
+                            volumes.statSwitches += switches;
+                            continue;
+                        }
+                        flushVolumeBatch(volumes, volumeOut, process);
+                        if (packet.size >= 16u)
+                        {
+                            uint64_t lo;
+                            std::memcpy(&lo, data, 8);
+                            volumes.statPassed += ((lo >> 47) & 0x7FFu) == 0x004u && ((lo >> 46) & 1u);
+                        }
+                    }
+                    process(data, packet.size, packet.mxcsr, packet.path);
+                }
+                if (batchVolumes)
+                {
+                    flushVolumeBatch(volumes, volumeOut, process);
+                    volumeBatchStats(volumes);
                 }
                 if (chunkLog > 0.0)
                 {

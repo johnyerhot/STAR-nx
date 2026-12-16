@@ -1610,6 +1610,11 @@ namespace
     const bool g_drawStats = [] { const char *v = std::getenv("PS2X_PCSX2_DRAW_STATS"); return v && *v == '1'; }();
     uint32_t g_statsFrame = 0, g_statsBegins = 0;
     std::map<int, uint32_t> g_statsSkips;
+    // Flushes (draws handed to Draw): by reason bit, by changed register (GSState::REG_DIRTY bit), by vertex count
+    // (index tail) and by primitive type.
+    uint32_t g_statsFlushes = 0, g_statsVerts = 0;
+    std::map<uint64_t, uint32_t> g_statsPrimPairs; // PRIM from -> to at PRIM-change flushes
+    uint32_t g_statsReason[16] = {}, g_statsDirty[24] = {}, g_statsVertBucket[6] = {}, g_statsPrim[8] = {};
     void FlushDrawStats()
     {
         const uint32_t frame = pcsx2gs::g_frame.load(std::memory_order_relaxed);
@@ -1620,8 +1625,47 @@ namespace
             std::string line = "[draws] field " + std::to_string(g_statsFrame) + " begins " + std::to_string(g_statsBegins);
             for (const auto &[at, count] : g_statsSkips)
                 line += " skip@" + std::to_string(at) + "x" + std::to_string(count);
+            line += " flushes " + std::to_string(g_statsFlushes) + " verts " + std::to_string(g_statsVerts) + " why";
+            static const char *const reasons[16] = {"unk", "reset", "ctx", "clut", "xfer", "dtex", "dframe", "dzbuf",
+                                                    "l2l", "dl", "save", "load", "auto", "vsync", "reopen", "vcount"};
+            for (int i = 0; i < 16; ++i)
+                if (g_statsReason[i])
+                    line += std::string(" ") + reasons[i] + "=" + std::to_string(g_statsReason[i]);
+            static const char *const regs[21] = {"ALPHA", "CLAMP", "COLCLAMP", "DIMX", "DTHE", "FBA", "FOGCOL",
+                                                 "FRAME", "MIPTBP1", "MIPTBP2", "PABE", "PRIM", "SCANMSK", "SCISSOR",
+                                                 "TEST", "TEX0", "TEX1", "TEXA", "XYOFFSET", "ZBUF", "?"};
+            line += " regs";
+            for (int i = 0; i < 21; ++i)
+                if (g_statsDirty[i])
+                    line += std::string(" ") + regs[i] + "=" + std::to_string(g_statsDirty[i]);
+            static const char *const buckets[6] = {"<=3", "<=6", "<=12", "<=48", "<=300", ">300"};
+            line += " vtx";
+            for (int i = 0; i < 6; ++i)
+                line += std::string(" ") + buckets[i] + ":" + std::to_string(g_statsVertBucket[i]);
+            line += " prim";
+            for (int i = 0; i < 8; ++i)
+                if (g_statsPrim[i])
+                    line += " " + std::to_string(i) + ":" + std::to_string(g_statsPrim[i]);
+            std::vector<std::pair<uint32_t, uint64_t>> pairs;
+            for (const auto &[key, count] : g_statsPrimPairs)
+                pairs.push_back({count, key});
+            std::sort(pairs.rbegin(), pairs.rend());
+            line += " primchg";
+            char text[48];
+            for (size_t i = 0; i < pairs.size() && i < 6; ++i)
+            {
+                std::snprintf(text, sizeof(text), " %03llx>%03llx:%u", (unsigned long long)(pairs[i].second >> 16),
+                              (unsigned long long)(pairs[i].second & 0xffff), pairs[i].first);
+                line += text;
+            }
             std::fprintf(stderr, "%s\n", line.c_str());
         }
+        g_statsPrimPairs.clear();
+        g_statsFlushes = g_statsVerts = 0;
+        std::fill(std::begin(g_statsReason), std::end(g_statsReason), 0u);
+        std::fill(std::begin(g_statsDirty), std::end(g_statsDirty), 0u);
+        std::fill(std::begin(g_statsVertBucket), std::end(g_statsVertBucket), 0u);
+        std::fill(std::begin(g_statsPrim), std::end(g_statsPrim), 0u);
         g_statsFrame = frame;
         g_statsBegins = 0;
         g_statsSkips.clear();
@@ -1633,6 +1677,26 @@ void StarDrawBegin()
         return;
     FlushDrawStats();
     ++g_statsBegins;
+}
+void StarDrawFlush(unsigned reason, unsigned dirty, unsigned vertices, unsigned prim, unsigned primFrom, unsigned primTo)
+{
+    if (!g_drawStats)
+        return;
+    FlushDrawStats();
+    ++g_statsFlushes;
+    g_statsVerts += vertices;
+    for (int i = 0; i < 16; ++i)
+        if (reason & (1u << i))
+            ++g_statsReason[i];
+    for (int i = 0; i < 20; ++i)
+        if (dirty & (1u << i))
+            ++g_statsDirty[i];
+    if (dirty >> 20)
+        ++g_statsDirty[20];
+    g_statsVertBucket[vertices <= 3 ? 0 : vertices <= 6 ? 1 : vertices <= 12 ? 2 : vertices <= 48 ? 3 : vertices <= 300 ? 4 : 5]++;
+    ++g_statsPrim[prim & 7];
+    if (dirty & (1u << 11))
+        ++g_statsPrimPairs[(uint64_t(primFrom & 0x7ff) << 16) | (primTo & 0x7ff)];
 }
 void StarDrawSkip(int line)
 {
