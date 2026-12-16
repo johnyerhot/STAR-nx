@@ -765,6 +765,7 @@ namespace pcsx2gs
 	extern std::atomic<bool> g_ringOn;                     // compat/Bridge.cpp: the options ring and ring_save
 	bool TakeRingSave(std::string& folder);
 	bool ShownPresent(u32& count, s64& time, s64 period);
+	void KickVulkanCommands(); // Renderers/Vulkan/GSDeviceVK.cpp: the command buffer in the making goes to the card now
 }
 
 // PS2X_PCSX2_PACE_LOG=<file>: a line for every ordinary picture queued (q) and presented (p), for tools/pacecheck.py.
@@ -1304,6 +1305,7 @@ s64 GSRenderer::PresentPoll()
 	const auto hold_of = [](const KeptEntry& entry) {
 		return entry.hold >= 0 ? entry.hold : pcsx2gs::g_keptHold.load(std::memory_order_relaxed);
 	};
+	bool left_out = false, handed_over = false; // (this call)
 	while (!m_kept_queue.empty())
 	{
 		const KeptEntry entry = m_kept_queue.front();
@@ -1316,6 +1318,7 @@ s64 GSRenderer::PresentPoll()
 		if (!m_kept_queue.empty() && m_kept_queue.front().time <= now)
 		{
 			++m_kept_dropped;
+			left_out = true;
 			ReleaseKept(entry.picture);
 			continue;
 		}
@@ -1343,6 +1346,7 @@ s64 GSRenderer::PresentPoll()
 			now - entry.time > std::max<s64>(m_kept_period - pcsx2gs::g_keptOffset.load(std::memory_order_relaxed) - s_late_guard, 0))
 		{
 			++m_kept_overdue;
+			left_out = true;
 			if (std::FILE* const log = PaceLogFile()) // x = left out, too late for its refresh
 				std::fprintf(log, "x,%lld,%u,0,%lld,0,0,0\n", static_cast<long long>(now), entry.id, static_cast<long long>(entry.time));
 			ReleaseKept(entry.picture);
@@ -1353,6 +1357,7 @@ s64 GSRenderer::PresentPoll()
 		if (s_overdue && now - entry.time > own + second / 333)
 		{
 			++m_kept_overdue;
+			left_out = true;
 			ReleaseKept(entry.picture);
 			continue;
 		}
@@ -1360,10 +1365,12 @@ s64 GSRenderer::PresentPoll()
 			++m_kept_late; // more than 2 ms after its time
 		if (early > 0 && KeptSlipFix(now, hold))
 		{
+			left_out = true;
 			ReleaseKept(entry.picture); // left out to bring the row back to its plan
 			continue;
 		}
 		PresentKept(entry, hold);
+		handed_over = true;
 		ReleaseKept(entry.picture);
 		static const bool s_log = std::getenv("PS2X_FRAME_DOUBLE_LOG") != nullptr;
 		if (s_log && m_kept_presented % 600 == 0)
@@ -1377,6 +1384,19 @@ s64 GSRenderer::PresentPoll()
 		}
 		break; // one present a call: the next one has its own time
 	}
+	// pcsx2gs (STAR 2026-12-14, GitHub issue 7): pictures left out and none handed over. With Vulkan it is the present
+	// that sends the command buffer, with the pictures' draws in it, to the graphics card. While this thread is behind
+	// every picture is past its time and left out, so nothing was sent at all: a quarter of a second of draws lay in
+	// one command buffer with the card idle, and then this thread, short of time as it was, waited 40 to 70 ms for the
+	// card where the buffer was needed back (PS2X_VK_WAIT_LOG; with every late picture shown, PS2X_PCSX2_KEPT_OVERDUE=0,
+	// no such wait was left). So the buffer goes to the card here as it would with a present, without waiting for it.
+	// PS2X_PCSX2_KEPT_KICK=0: as before.
+	static const bool s_kick = [] {
+		const char* value = std::getenv("PS2X_PCSX2_KEPT_KICK");
+		return !(value && *value == '0');
+	}();
+	if (left_out && !handed_over && s_kick)
+		pcsx2gs::KickVulkanCommands();
 	if (m_kept_queue.empty())
 		return -1;
 	const KeptEntry& next = m_kept_queue.front();

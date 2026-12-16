@@ -8,6 +8,7 @@
 #include "runtime/ps2_async_vif.h"
 #include "runtime/ps2_pass_helpers.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
+#include "runtime/gs/gs_thread_load.h"
 #include "star/window_watch.h"
 
 namespace ps2x::asyncvif
@@ -681,6 +682,21 @@ namespace star
             bool planOwnIsPicture = false;
             int planHelpers = 0;
             int strideTight = 0;            // frames in a row that wanted fewer pictures
+            // STAR 2026-12-14 (GitHub issue 7): the automatic rate also goes by the renderer's thread
+            // (runtime/gs/gs_thread_load.h; see prepare, where the rate is chosen).
+            bool gsOn = true;               // STAR_SMOOTH_RENDERER=0: it has no say (a test)
+            bool gsLog = false;             // STAR_SMOOTH_RENDERER_LOG=1: a line a frame (a diagnostic)
+            uint64_t gsBusySeen = 0;        // its working time at the last look
+            long long gsSeenAt = 0;         // and when that was
+            double gsLoad = 0.0;            // the share of the time it was at work lately (a running average)
+            double gsBehindMs = 0.0;        // how far behind it was at the frame before
+            double gsBehindTopMs = 0.0;     // and at the most since the log's last summary
+            int gsTight = 0;                // frames in a row behind and not catching up (far behind counts double)
+            int gsGrace = 0;                // frames still to pass after a break in the frames before it has a say
+            int gsStride = 1;               // it allows a picture every this many refreshes, no more often
+            int gsCalm = 0;                 // frames in a row with room for the next faster rate
+            int gsCalmNeed = 60;            // so many are wanted (two seconds; more where the faster rate did not last)
+            uint64_t gsFasterAt = 0;        // the frame at which it last allowed a faster rate (0: never)
             // Room in a pass's timing beyond what the last ones took: a sleep that ends late, the hand-over of the
             // finished picture a millisecond after its refresh on the other side (STAR_PASS_CUSHION_MS).
             double cushionMs = 2.0;
@@ -1176,11 +1192,101 @@ namespace star
                         s.heavyStride = 0;
                 }
             }
-            if (const int forced = live().pictureEvery.load(std::memory_order_relaxed); forced > 0)
+            const int forced = live().pictureEvery.load(std::memory_order_relaxed);
+            if (forced > 0)
                 s.stride = std::min(forced, 8); // the menu's fault-finding choice: whatever the time says
+            {
+                // STAR 2026-12-14 (GitHub issue 7: a stutter at a nest of creatures on a 240 Hz screen). The rate
+                // above goes by the processor's side of a picture: the game's run and the passes. The other side is
+                // the renderer's thread, which does every draw of every picture alone. The view into that nest is
+                // some 3,000 draws a picture where the hub has 780; at four pictures a field that thread had more to
+                // do than time to do it in, nothing here knew of it, its queue grew to its limit of 150 ms, and from
+                // there the game itself is held (gs_threaded_backend.cpp, PublishLocked): a field 60 to 240 ms late,
+                // several times a second. So the renderer's thread has a say (runtime/gs/gs_thread_load.h):
+                // - Fewer pictures when it is behind and not catching up: the oldest chunk in its queue has waited
+                //   `kBehindMs` or more and not 5 ms less than a frame ago, for four frames in a row (`kFarBehindMs`
+                //   counts double). Measured at that nest with the view turning, this rule off: on a 144 Hz screen,
+                //   where nothing stalls, under 5 ms in 99% of the frames and 12 ms once; on a 240 Hz screen 17 to
+                //   25 ms for five to seven frames whenever the nest comes into view, and then up to the limit. A
+                //   single stop of that thread (a shader compiled for the first time: 30 to 100 ms) leaves it behind
+                //   as well, but catching up, and changes nothing; nor do the twenty frames after a break in the
+                //   frames (a loading screen, a menu: after a state's load that thread read 20 to 92 ms behind for
+                //   five to eleven frames in ten runs, at work 53 to 66% towards the end: the loading's work, not
+                //   the pictures', and a slower PC takes longer over it).
+                //   And only while that thread is at work `kWorkShare` of the time or more: its working time is
+                //   counted as each chunk is done, so while it stands still inside one for a long time (seen once
+                //   in the hub: half a second, the readings 30, 64, 97, 130 ms) its share falls (34, 29, 26, 22%),
+                //   and where it has too much to do the share is high (57 to 93% at the nest). Standing still is
+                //   not helped by fewer pictures.
+                //   After a step, ten frames before the next: the pictures planned before it are still on their
+                //   way through that thread (the readings after a step at 83 ms: 85 89 92 70 37).
+                // - More again when it has had room for them for two seconds: its working share of the time, taken
+                //   up to the faster rate's pictures (its work is the pictures': twice as many, twice the time), is
+                //   no more than `kRoomShare`, and it is not behind.
+                // - Where the faster rate did not last ten seconds, the next one is tried after twice the wait (up to
+                //   32 s): a rate that comes and goes shows more than the slower one (as with the rate by time).
+                // The working share alone is no reason for fewer pictures: a present may wait for the screen or for a
+                // frame limiter of the graphics driver with nothing to do, and that counts as work here.
+                // Not with the menu's own choice of a rate (it is "whatever the time says").
+                constexpr double kBehindMs = 20.0, kFarBehindMs = 60.0, kWorkShare = 0.5, kRoomShare = 0.7;
+                const uint64_t busy = ps2x::gsload::busyNs();
+                const double behindMs = static_cast<double>(ps2x::gsload::behindNs()) / 1e6;
+                const long long since = s.gsSeenAt != 0 ? now - s.gsSeenAt : 0;
+                if (since > 5000000ll)
+                    s.gsLoad += 0.125 * (std::clamp(static_cast<double>(busy - s.gsBusySeen) / static_cast<double>(since), 0.0, 1.0) - s.gsLoad);
+                if (s.gsSeenAt == 0 || since > 5000000ll)
+                {
+                    s.gsBusySeen = busy;
+                    s.gsSeenAt = now;
+                }
+                // (after a break in the frames, a loading screen or a menu, the wait is that break's)
+                if (since <= 0 || since > 200000000ll)
+                    s.gsGrace = 20;
+                else if (s.gsGrace > 0)
+                    --s.gsGrace;
+                const int inUse = std::max(s.stride, s.gsStride);
+                const bool behind = s.gsGrace == 0 && behindMs >= kBehindMs && behindMs > s.gsBehindMs - 5.0 && s.gsLoad >= kWorkShare;
+                s.gsTight = behind ? std::min(s.gsTight + (behindMs >= kFarBehindMs ? 2 : 1), 99) : 0;
+                s.gsBehindMs = behindMs;
+                if (s.gsGrace == 0)
+                    s.gsBehindTopMs = std::max(s.gsBehindTopMs, behindMs);
+                if (forced > 0 || !s.gsOn)
+                {
+                    s.gsStride = 1; // (the count of frames behind goes on, for the diagnostic line)
+                    s.gsCalm = 0;
+                }
+                else if (s.gsTight >= 4 && inUse < 8)
+                {
+                    s.gsCalmNeed = s.gsFasterAt != 0 && s.frames - s.gsFasterAt < 300u ? std::min(s.gsCalmNeed * 2, 960) : 60;
+                    s.gsStride = inUse + 1;
+                    s.gsTight = 0;
+                    s.gsGrace = 10; // (this step has to show first)
+                    s.gsCalm = -15; // (the working share is the old rate's for some frames yet)
+                    std::printf("[smooth] frame %llu: the renderer's thread is %.0f ms behind (at work %.0f%% of the time): a picture every %d refreshes from here, %.1f a second%c",
+                                static_cast<unsigned long long>(s.frames), behindMs, 100.0 * s.gsLoad, s.gsStride,
+                                1e9 / static_cast<double>(period) / s.gsStride, 10);
+                }
+                else if (s.gsStride > 1)
+                {
+                    const int faster = s.gsStride - 1;
+                    if (s.gsLoad * inUse / faster > kRoomShare || behindMs >= kBehindMs / 2.0)
+                        s.gsCalm = std::min(s.gsCalm, 0);
+                    else if (++s.gsCalm >= s.gsCalmNeed)
+                    {
+                        s.gsStride = faster;
+                        s.gsCalm = -15;
+                        s.gsFasterAt = s.frames;
+                        std::printf("[smooth] frame %llu: the renderer's thread has room again (at work %.0f%% of the time): it allows a picture every %d refreshes from here%c",
+                                    static_cast<unsigned long long>(s.frames), 100.0 * s.gsLoad, s.gsStride, 10);
+                    }
+                }
+                if (s.gsLog)
+                    std::printf("[smooth-gs] frame %llu: behind %.1f ms, at work %.0f%%, tight %d, calm %d of %d, allows every %d, by time every %d%c",
+                                static_cast<unsigned long long>(s.frames), behindMs, 100.0 * s.gsLoad, s.gsTight, s.gsCalm, s.gsCalmNeed, s.gsStride, s.stride, 10);
+            }
+            const int stride = std::max(s.stride, s.gsStride);
             live().screenHz100.store(static_cast<int>(1e11 / static_cast<double>(period)), std::memory_order_relaxed);
-            live().pictures100.store(static_cast<int>(1e11 / static_cast<double>(period) / s.stride), std::memory_order_relaxed);
-            const int stride = s.stride;
+            live().pictures100.store(static_cast<int>(1e11 / static_cast<double>(period) / stride), std::memory_order_relaxed);
             {
                 // STAR 2026-11-29: this frame's passes on the helper threads (runtime/ps2_pass_helpers.h) whenever
                 // there are helpers and two passes or more. (First tried only where the work would not fit one after
@@ -1299,6 +1405,9 @@ namespace star
                 ps2x::asyncvif::frameDoubleTimes(ownMs, passMs);
                 std::printf("[smooth] pictures a second %.1f; the game's own run of a frame %.2f ms, a pass %.2f ms; a pass's picture ready %.2f ms after the pass's start (+- %.2f), the longest wait of a held picture %.1f ms\n",
                             1e9 / static_cast<double>(period) / stride, ownMs, passMs, s.needMs, s.needOffMs, s.heldMs);
+                std::printf("[smooth] the renderer's thread: at work %.0f%% of the time, %.1f ms behind at the most since the last of these lines; it allows a picture every %d refreshes, the time every %d%c",
+                            100.0 * s.gsLoad, s.gsBehindTopMs, s.gsStride, s.stride, 10);
+                s.gsBehindTopMs = 0.0;
                 if (s.detach)
                 {
                     uint64_t run = 0, left = 0;
@@ -2334,6 +2443,10 @@ namespace star
         s.runtime = &runtime;
         if (const char *log = std::getenv("STAR_60FPS_LOG"); log && *log == '1')
             s.log = true;
+        if (const char *off = std::getenv("STAR_SMOOTH_RENDERER"); off && *off == '0')
+            s.gsOn = false;
+        if (const char *log = std::getenv("STAR_SMOOTH_RENDERER_LOG"); log && *log == '1')
+            s.gsLog = true;
         if (const char *room = std::getenv("STAR_OWN_ROOM_MS"); room && *room)
             s.ownRoomMs = std::clamp(std::atof(room), 0.0, 20.0);
         if (const char *before = std::getenv("STAR_PRESENT_BEFORE_MS"); before && *before)

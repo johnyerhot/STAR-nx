@@ -756,7 +756,7 @@ bool EeScheduler::serviceStateRequests()
                 std::ofstream file(temp, std::ios::binary | std::ios::trunc);
                 file.write(reinterpret_cast<const char *>(out.data().data()), static_cast<std::streamsize>(out.data().size()));
                 if (!file)
-                    throw ps2x::state::Error("could not write " + temp.string());
+                    throw ps2x::state::Error("could not write " + temp.filename().string()); // (no folders: logs get posted)
             }
             // A quick save keeps the one it replaces as the backup (K, Nov 14: the F2 menu's "Previous quick save").
             if (path == ps2x::savestate::quickSlotPath() && std::filesystem::exists(path, ec))
@@ -767,7 +767,7 @@ bool EeScheduler::serviceStateRequests()
             }
             std::filesystem::rename(temp, path, ec);
             if (ec)
-                throw ps2x::state::Error("could not replace " + path.string() + ": " + ec.message());
+                throw ps2x::state::Error("could not replace " + path.filename().string() + ": " + ec.message());
             ps2x::savestate::g_saveCount.fetch_add(1u, std::memory_order_acq_rel);
             notify("State saved (field " + std::to_string(field) + ")");
         }
@@ -788,7 +788,7 @@ bool EeScheduler::serviceStateRequests()
     finish();
     if (bytes.empty())
     {
-        notify("No saved state at " + path.string());
+        notify("No saved state: " + path.filename().string());
         return false;
     }
     try

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <map>
 #include <string>
 #include <thread>
@@ -52,11 +53,18 @@ namespace star
         }
     }
 
-    void sampleHostThreads(int milliseconds)
+    void sampleHostThreads(int milliseconds, bool whole)
     {
         HANDLE process = GetCurrentProcess();
         SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
-        if (!SymInitialize(process, nullptr, TRUE))
+        // STAR.pdb lies beside STAR.exe, and the working folder is another: without the program's own folder as the
+        // place to look, none of STAR's functions had a name (2026-12-12).
+        char folder[MAX_PATH]{};
+        const DWORD length = GetModuleFileNameA(nullptr, folder, MAX_PATH);
+        if (length != 0 && length < MAX_PATH)
+            if (char *slash = std::strrchr(folder, '\\'))
+                *slash = 0;
+        if (!SymInitialize(process, length != 0 && length < MAX_PATH ? folder : nullptr, TRUE))
         {
             std::printf("[sampler] SymInitialize failed (%lu)\n", GetLastError());
             return;
@@ -121,10 +129,19 @@ namespace star
             std::printf("[sampler] thread %lu (%d samples):\n", id, totals[id]);
             for (size_t i = 0; i < ranked.size() && i < 6; ++i)
                 std::printf("[sampler]     %5.1f%%  %s\n", 100.0 * ranked[i].first / totals[id], ranked[i].second.c_str());
-            // The call stack, STAR's own frames only (the OS's wait functions say nothing new).
+            // The call stack, STAR's own frames only (the OS's wait functions say nothing new); all of it, each frame
+            // with its module, when asked for.
             int shown = 0;
             for (DWORD64 pc : stacks[id])
             {
+                if (whole)
+                {
+                    IMAGEHLP_MODULE64 module{};
+                    module.SizeOfStruct = sizeof(module);
+                    const bool known = SymGetModuleInfo64(process, pc, &module) != FALSE;
+                    std::printf("[sampler]       at %s!%s\n", known ? module.ModuleName : "?", symbolName(process, pc).c_str());
+                    continue;
+                }
                 if (SymGetModuleBase64(process, pc) != reinterpret_cast<DWORD64>(GetModuleHandleW(nullptr)))
                     continue;
                 std::printf("[sampler]       at %s\n", symbolName(process, pc).c_str());
@@ -141,7 +158,7 @@ namespace star
 
 namespace star
 {
-    void sampleHostThreads(int)
+    void sampleHostThreads(int, bool)
     {
         std::printf("[sampler] host sampling is Windows only\n");
     }

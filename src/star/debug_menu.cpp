@@ -376,7 +376,7 @@ namespace star
         {
             // (Creature: `item` is its kind, `count` its options: 1 with its own sounds, 2 it does not notice the player;
             //  Sounds: `item` is the area whose sounds are wanted, 0 = the area the player is in)
-            enum class Kind { Give, Go, Creature, Sounds, Probe } kind = Kind::Give;
+            enum class Kind { Give, Go, Creature, Sounds, Probe, Wear, Page } kind = Kind::Give;
             uint32_t item = 0;
             int count = 0;
             Place place;
@@ -1288,7 +1288,9 @@ namespace star
         if (static const char *const test = std::getenv("STAR_DEBUG_TEST"); test && *test)
         {
             // STAR_DEBUG_TEST=<frame>:give:<item>:<count>[,...] or <frame>:go:<map>:<x>:<y>:<z> (tests): what the
-            // page's buttons ask for, at those frames of play
+            // page's buttons ask for, at those frames of play. Two more that the page has no button for:
+            // <frame>:wear:<place 0-9>:<item> (a carried thing put on) and <frame>:page:<number> (one of the game's
+            // menu pages asked for)
             static std::vector<std::string> steps = []
             {
                 std::vector<std::string> list;
@@ -1339,6 +1341,22 @@ namespace star
                 else if (std::sscanf(step.c_str(), "%llu:give:%u:%d", &at, &item, &count) == 3 && frame >= at)
                 {
                     ask(Request{Request::Kind::Give, item, count, {}, "item " + std::to_string(item)});
+                    step.clear();
+                }
+                else if (std::sscanf(step.c_str(), "%llu:wear:%d:%u", &at, &count, &item) == 3 && frame >= at)
+                {
+                    // (<frame>:wear:<place 0 to 9>:<item>: something carried is put on in that place of the Equipment
+                    // menu, or taken off if it is worn there, by the function the menu itself calls; a jump after it
+                    // starts play with it, as loading a save does)
+                    ask(Request{Request::Kind::Wear, item, count, {}, "item " + std::to_string(item)});
+                    step.clear();
+                }
+                else if (std::sscanf(step.c_str(), "%llu:page:%u", &at, &item) == 2 && frame >= at)
+                {
+                    // (<frame>:page:<number>: one of the menu's pages is asked for as a map's script or the player's
+                    // buttons ask for it: 10 the save screen, 20 the menu, 31, 36, 37 and 41, 128 and 129 the two
+                    // kinds of page 34, 40 Item Repair)
+                    ask(Request{Request::Kind::Page, item, 0, {}, "page " + std::to_string(item)});
                     step.clear();
                 }
                 else if (std::sscanf(step.c_str(), "%llu:go:%d:%d:%d:%d", &at, &place.map, &place.x, &place.y, &place.z) == 5 && frame >= at)
@@ -1438,6 +1456,35 @@ namespace star
                 answer = askCreature(rdram, ctx, runtime, request.item, request.name, request.count);
             else if (request.kind == Request::Kind::Sounds)
                 answer = wantSounds(rdram, request.item);
+            else if (request.kind == Request::Kind::Page)
+            {
+                // (tests) FUN_0012c110(number) is how play asks for a page of the menu: the player's own buttons call
+                // it (20 for the menu, 19), and so does the command of a map's script that opens the save screen (10),
+                // pages 31 and 37, and page 34 in its two kinds (0x80 and 0x81). It refuses by itself while the
+                // player is dead or another page is wanted, and the page opens only from play (FUN_0018a330).
+                const uint32_t opened = callGame(rdram, ctx, runtime, 0x0012C110u, request.item & 0xFFu);
+                std::printf("[STAR debug] page %u asked for: the game answers %u%c", request.item, opened, 10);
+                continue;
+            }
+            else if (request.kind == Request::Kind::Wear)
+            {
+                // (tests) FUN_001ccf00(place, item) is what the Equipment menu calls for a line of its list: the ten
+                // half words at the player's item record + 0x80 are what is worn (0 and 1 the two weapons, 2 to 8
+                // helm, armour, gloves and so on, 9 the thing the start button uses); a weapon for both hands takes
+                // both of its places, and the same item again is taken off.
+                const uint32_t record = word(0x201E20u);
+                if (request.item == 0u || request.item >= 0x400u || request.count < 0 || request.count > 9 || carried(request.item) <= 0 || !inRam(record))
+                {
+                    std::printf("[STAR debug] wear: item %u is not carried, or there is no place %d%c", request.item, request.count, 10);
+                    continue;
+                }
+                callGame(rdram, ctx, runtime, 0x001CCF00u, static_cast<uint32_t>(request.count), request.item);
+                int16_t worn[10] = {};
+                std::memcpy(worn, g_ram + record + 0x80u, sizeof worn);
+                std::printf("[STAR debug] wear: item %u in place %d; worn now %d %d %d %d %d %d %d %d %d %d%c", request.item, request.count, worn[0], worn[1],
+                            worn[2], worn[3], worn[4], worn[5], worn[6], worn[7], worn[8], worn[9], 10);
+                continue;
+            }
             else if (request.kind == Request::Kind::Give)
             {
                 if (request.item == 0u || request.item >= 0x400u)

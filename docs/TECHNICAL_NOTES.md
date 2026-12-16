@@ -397,6 +397,42 @@ the camera and every object moved part of the way from the previous frame to thi
   left has fallen by a sixth. Where the time goes: `PS2X_VU1_PROFILE=1` prints the host's time by VU1 program.
   In map-heavy places two programs take over 90% of it: 0x1b90 (the map's batches, some 350 a frame) and 0x4b0
   (models). Writing these two natively (`ps2_vu1_native.h`) would make every run shorter; not done.
+- **The rate also goes by the renderer's thread (2026-12-14, GitHub issue 7: stutter at a nest of creatures on a
+  240 Hz screen).** The rules above know the processor's side of a picture: the game's run and the passes. The
+  other side is the renderer's thread ("GSThread"), which does every draw of every picture alone. The view into
+  the first nest of the Insect Area is some 3,000 draws a picture where the hub has 780. At 240 Hz, four pictures
+  a field, that thread had more to do than time to do it in, nothing knew of it, its queue grew to its limit (the
+  oldest chunk 150 ms old) and from there the game itself is held: fields 60 to 240 ms late several times a
+  second, the time under `vblank handling` in the `[stutter]` lines, now and then a 100 ms wait of the workers.
+  At 144 and 60 Hz the same view does not stall, and shadows, filtering and FXAA make no difference to it.
+  - `runtime/gs/gs_thread_load.h` gives the thread's working time (a running sum, added as each chunk is done)
+    and how long the oldest chunk in its queue has waited.
+  - Fewer pictures (one more refresh for each) when the oldest chunk has waited 20 ms or more and not 5 ms less
+    than a frame before, four frames in a row (60 ms counts double), while the thread is at work half of the time
+    or more. At that nest with the view turning, the rule off: at 144 Hz under 5 ms in 99% of the frames; at 240 Hz
+    17 to 25 ms for five to seven frames whenever the nest comes into view, then up to the limit. What does not
+    count: a single stop of the thread (a shader compiled for the first time: it is behind but catching up), a
+    long stop (its working share falls while it stands inside one chunk), and the twenty frames after a break in
+    the frames (a loading screen, a menu: after a load the thread is 20 to 90 ms behind for some ten frames with
+    the loading's own work). After a step, ten frames pass before the next: the pictures already planned are
+    still on their way.
+  - More pictures again after two seconds in which the working share, taken up to the faster rate's pictures, is
+    no more than 70% and nothing waits. Where the faster rate then lasts less than ten seconds, the next try waits
+    twice as long (up to 32 s): a rate that comes and goes shows more than the slower one.
+  - A rate chosen in the menu ("In-between pictures") is kept whatever the renderer says.
+  - In the renderer (`GSRenderer::PresentPoll`): a picture left out because it is past its time still sends the
+    Vulkan command buffer to the graphics card. Only a present did; so while the thread was behind and every
+    picture was left out, a quarter of a second of draws lay in one command buffer with the card idle, and the
+    thread, short of time as it was, then waited 40 to 70 ms for the card (`PS2X_VK_WAIT_LOG`). The same loop made
+    the first frames after a load slower: presents of 50 to 114 ms there are gone with it.
+  - Measured in hidden runs with a made-up 240 Hz screen (`STAR_REFRESH_HZ=240`; no such screen was at hand), the
+    view turning in the nest's doorway: 9 stalls in 30 s before; 2 with the command buffer sent alone; none in
+    45 s with both, the rate at 120 a second while the nest is in view and the renderer about 60 ms behind at the
+    most. At 144 and 60 Hz and in the hub at 240 Hz the rate did not change in these runs. Played on a real
+    144 Hz screen (2026-12-15, the same maps among others): no stutter seen; the rule stepped in once, for three
+    seconds. Not seen on a real 240 Hz screen yet.
+    `STAR_SMOOTH_RENDERER=0` and `PS2X_PCSX2_KEPT_KICK=0` switch the two parts off; `STAR_SMOOTH_RENDERER_LOG=1`
+    prints the readings of every frame. Each change of the rate by this rule is a `[smooth]` line in the log.
 - **A frame's passes run on helper threads (`runtime/ps2_pass_helpers.h`, since 2026-11-29).** One thread did the
   game's own run of a frame and every pass after it; where a run takes 8 ms, five do not fit in a frame of 33.
   Now each pass runs on a helper thread with a VIF1 and a VU1 of its own, and the worker hands their GIF packets
@@ -500,6 +536,25 @@ the camera and every object moved part of the way from the previous frame to thi
     two helpers; none (`PS2X_PASS_THREADS=0`, the worker alone: as before).
   - With fast turns the pictures now run further ahead of what the game chose its scenery for (a shorter lead is
     more of the mouse's movement the game has not seen): the margins of the "in view" test are used up sooner.
+  - **A freeze, found and fixed 2026-12-12** (it is in 0.9.3 and 0.9.4). A helper let go of its task
+    (`helper.batch = nullptr`) after it had marked itself free under the clock's mutex. The clock gives a free
+    helper its next pass at once; when it had done so in between, the helper wiped the new task's batch, ran
+    that pass as one of the side-by-side way and handed nothing on, so that pass's number never came up: every
+    later pass waited for the number (`handOnDetached`), the worker for the passes ("no snapshot left") and
+    the game for the worker (`sync`), for good. The gap is a few instructions wide: it takes a helper thread
+    put aside by the system at that very place, which a PC with more to do than cores brings about. Seen in
+    hidden test runs played six at once (4 of 72 one day, 20 of 72 another, runs of 45 seconds; never alone
+    or three at a time), each time as seven helpers waiting for their number and one idle.
+    With `PS2X_PASS_FREE_DELAY_US=300` (the helper sleeps in the gap) a run alone stood still within a second
+    of play. Fixed: the task is let go of under the mutex, before the helper counts as free, and a detached
+    pass no longer sets `done` afterwards (the side-by-side way's flag: set that late it could have called a
+    new task finished before it began). With the fix the run with the sleep plays through, as do 72 of 72
+    six at once and 12 of 12 six at once with the sleep; self-test 0.00% in the cave, the dialogue and with
+    Rurufon. How often play meets it is not known: needed are helpers at all (six logical cores or more), two
+    pictures or more a frame (the unlocked framerate on a screen of 60 Hz or more: a hidden run at a pretended
+    60 Hz has its passes detached too, two a frame), and a moment's bad luck that a busy PC makes likelier. A
+    faster screen has the passes start closer together, so the bad luck need not last as long there (reasoned,
+    not measured).
 - **On a real screen (three short visible runs, 144 Hz, `PS2X_PRESENT_STATS` + `tools/pacedelay.py`).**
   - A picture is planned to be handed to Windows a millisecond after a refresh and shows at the next. Handed over
     later it still shows there up to a point: presents 1.25, 1.74 and 2.98 ms after their time did, one 1.19 ms
@@ -731,6 +786,16 @@ host now asks for that file before it ends (the renderer option `flush_caches`, 
 such a crash: Windows' Application log and `C:\ProgramData\Microsoft\Windows\WER\ReportArchive` give the module and
 offset, and dbghelp names the line from the .pdb beside the DLL.
 
+### The icon and the name (since 0.9.6)
+
+`src/star/star.rc.in` is STAR.exe's resource file; CMake fills in the version from `kVersion` (play_log.h). The icon is
+named `GLFW_ICON` in it: GLFW looks for that name in the program and gives it to the window, and Windows shows the
+first icon of the file for the file itself, so one picture does both. It shows the sign the game is known by (the spike
+with three arms on each side), drawn anew with no data of the game's: `tools/make_icon.py` draws each size on its own
+pixel grid and writes `src/star/star.ico`; run it again only to change the drawing. The window's title is `kTitle` in main.cpp. The file's details carry the name "Shadow Tower Abyss"
+(description and product): programs that list games or name recordings take it from there, and one that finds
+nothing there can fall back on the folder's name.
+
 ### Widescreen and field of view (`widescreen`, `fov`; since 0.9.2)
 
 - **Widescreen** is the game's own mode 1: `screenModeHook` answers 1 for the options' screen byte, and the renderer
@@ -922,6 +987,10 @@ list), Creature Spawner (where the view meets the ground). They call the game's 
 - **People (NPCs) cannot be spawned:** their record format was not worked out.
 - The IPU can hold more unconsumed input than its register can state while a command waits (logged once a run; no
   loss seen in the movies).
+- **The movies are heavy:** their decoding (the game's own and the IPU's) takes 74 to 85% of one core on a fast
+  processor, with no single part that stands out. A much slower processor, or a PC whose every core is busy (a
+  compiler at work: 42 and 34 fields a second where it should be 60), plays them slowly, with `[stutter]` lines in
+  which every named part is near 0. Nothing is lost by it but the pace.
 
 ## 7. Hard limits
 
@@ -954,6 +1023,10 @@ Most of STAR was built by an assistant that cannot see the screen or press a key
 A run is hidden with `--hidden`, capped with `--seconds <n>` (exit code 124), and takes `--iso <path>`
 (`--start-anyway` beside it for another version of the game whose code differs). Hidden runs
 do not read the settings file (unless `STAR_TEST_SETTINGS=1`) and play on a copy of the memory cards.
+A run with `--seconds` writes the game's threads and its cycle count every five seconds (`[threads]` lines).
+When the count has not moved in five seconds it writes every host thread's call stack, once (`[threads] the
+game stands still`, then `[sampler]` lines, named from STAR.pdb beside the program; main.cpp,
+`host_sampler`): such a run ends at its time limit like any other, and nothing else shows where it hangs.
 **Test output piles up fast** (uncompressed pictures): delete it when a test is done.
 
 Switches used most (environment variables; hundreds more are named in code comments):
@@ -986,11 +1059,18 @@ Switches used most (environment variables; hundreds more are named in code comme
 | `STAR_LAUNCHER_SHOT=<png>` (+ `_PAGE` 0-4, `_SUBTAB`, `_SCROLL`, `_PRESET`, `_SET`, `_CONTROLS`, `_BIND`, `_PAD`, `_JOY`, `_SHOT_AT`) | Pictures and actions in the launcher |
 | `PS2X_TEST_JOYSTICK=<name>[\|<name>]` | A virtual controller SDL does not know (several: in that order) |
 | `STAR_JOY_TEST=<from>-<to>:<kind>:<index>:<value>,...` | Its buttons (kind 0), axes (1) and hat (2) by script, per game frame; `[joy]` lines |
-| `STAR_DEBUG_TEST=<frame>:give:<item>:<n>,<frame>:go:<map>:<x>:<y>:<z>,<frame>:creature:<kind>` | The Debug page's actions by script |
+| `STAR_DEBUG_TEST=<frame>:give:<item>:<n>,<frame>:go:<map>:<x>:<y>:<z>,<frame>:creature:<kind>,<frame>:wear:<place>:<item>,<frame>:page:<number>` | The Debug page's actions by script, and two it has no button for: a carried thing put on (`wear`, places 0-9 of the worn list), one of the game's menu pages asked for (`page`) |
+| `PS2X_PASS_FREE_DELAY_US=<microseconds>` | A helper sleeps right after handing its detached pass on, free by the clock's book and not yet back at its wait: the test of the freeze of 2026-12-12 ("Detached passes") |
 
 The play log is the first thing to read in any report: a `[stutter]` line for every late vblank says where the
 time went, the `controls (...)` line lists the bindings in use, and the start of it names the graphics card, its
-driver and the screen. The program writes it itself (`src/star/play_log.cpp`) to `logs/play_last.log` next to
+driver and the screen. A single hold of the renderer's thread of 150 ms or more has a line of its own (since 0.9.6:
+`[gs] the renderer's thread was held for <n> ms ...`); what held it is in the line before it, if that is one of
+`[vk-wait]` (over 100 ms of waiting for the graphics card) or `[vk-build]` (new shaders that took over 100 ms
+together). A hold made of many short pieces has no `[gs]` line, only the `[stutter]` line. New shaders mostly come
+that way: some 13 ms each, sixteen in a row where a new scene first comes into view on a PC (measured with an empty
+cache, `PS2X_PCSX2_SHADER_CACHE_DIR=<empty folder>`: the game held for 0.2 s, once). `PS2X_GS_OP_LOG=<ms>` names the
+operation, `PS2X_GS_TEST_HITCH=<ms>:<seconds>` makes such holds. The program writes the log itself (`src/star/play_log.cpp`) to `logs/play_last.log` next to
 STAR.exe whenever its output is not already taken by a script or a test, keeps the three runs before, stops at 20 MB
 and prints file names without their folders (logs get posted in public; a folder can hold a person's name). Keep
 that rule when adding a log line: `star::logName(path)`.

@@ -405,7 +405,13 @@ namespace ps2x::asyncvif
                 t_passSink = nullptr;
                 helper.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 if (helper.batch)
+                {
+                    // A detached pass: handing it on frees this helper for the clock, which may have given it the
+                    // next pass by the time that returns. Nothing of the task is touched after it (`done` is the
+                    // side-by-side way's, and set here it would have called the next task finished).
                     handOnDetached(helper);
+                    continue;
+                }
                 {
                     std::lock_guard<std::mutex> lock(helper.mutex);
                     helper.done = true;
@@ -518,12 +524,24 @@ namespace ps2x::asyncvif
                     const double edge = s_livePassMs.load(std::memory_order_relaxed);
                     s_livePassMs.store(edge <= 0.0 ? helper.ms : edge + (helper.ms > edge ? 0.6 : 0.02) * (helper.ms - edge), std::memory_order_relaxed);
                 }
+                // STAR 2026-12-12: the task is let go of here, under the clock's mutex and before the helper counts as
+                // free. It was let go of after the lock, and the clock, which gives a free helper its next pass at
+                // once, could have done so by then: the helper wiped the new task's batch, ran that pass as one of
+                // the other way (nothing handed on, so its number never came up), every later pass waited for that
+                // number, the worker for them and the game for the worker, for good. Seen as hidden test runs that
+                // stood still when six played at once (4 of 72: seven helpers waiting for their number, one idle),
+                // and with PS2X_PASS_FREE_DELAY_US in the first second of a run alone.
+                helper.batch = nullptr;
                 d.helperBusy[static_cast<size_t>(helper.number)] = 0u;
                 s_detachedRun.fetch_add(1u, std::memory_order_relaxed);
                 s_detachedPending.fetch_sub(1, std::memory_order_acq_rel);
                 retireDetached(d);
             }
-            helper.batch = nullptr;
+            // PS2X_PASS_FREE_DELAY_US=<microseconds> (a test's): the helper sleeps here, free again by the clock's
+            // book and not yet back at its wait: from here on it must touch nothing of its task.
+            static const int freeDelayUs = [] { const char *v = std::getenv("PS2X_PASS_FREE_DELAY_US"); return v && *v ? std::atoi(v) : 0; }();
+            if (freeDelayUs > 0)
+                std::this_thread::sleep_for(std::chrono::microseconds(freeDelayUs));
             d.handCv.notify_all();
             d.cv.notify_all();
             wakeWorkerWaiters();

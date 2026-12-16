@@ -7,5 +7,7 @@
 namespace star
 {
     // Samples every thread except the caller for `milliseconds`, then prints each busy thread's hottest functions.
-    void sampleHostThreads(int milliseconds);
+    // `whole`: every frame of each thread's call stack with its module, not STAR's own only (for a game that stands
+    // still: who waits for whom is in the OS's and the renderer's frames too).
+    void sampleHostThreads(int milliseconds, bool whole = false);
 }

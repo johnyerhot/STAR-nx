@@ -1,0 +1,36 @@
+// STAR.exe's icon and its name for Windows (the task manager, the taskbar, programs that list or record games). CMake
+// fills in the folder and the version (src/CMakeLists.txt; the version is play_log.h's kVersion).
+#pragma code_page(65001)
+#include <winver.h>
+
+// GLFW_ICON: the name GLFW looks for in the program for its window's icon (win32_window.c). The first icon is also
+// the one Windows shows for the file.
+GLFW_ICON ICON "@CMAKE_CURRENT_SOURCE_DIR@/star/star.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @STAR_VERSION_COMMAS@
+PRODUCTVERSION @STAR_VERSION_COMMAS@
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "Comments", "STAR, an unofficial port made by fans"
+            VALUE "FileDescription", "Shadow Tower Abyss"
+            VALUE "FileVersion", "@STAR_VERSION@"
+            VALUE "InternalName", "STAR"
+            VALUE "OriginalFilename", "STAR.exe"
+            VALUE "ProductName", "Shadow Tower Abyss"
+            VALUE "ProductVersion", "@STAR_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END

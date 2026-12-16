@@ -75,7 +75,7 @@ void registerGeneratedVu1Programs(); // generated/vu1/vu1_programs.cpp (VU1 micr
 
 namespace
 {
-    constexpr const char *kTitle = "STAR: Shadow Tower Abyss";
+    constexpr const char *kTitle = "Shadow Tower Abyss"; // the window's
     constexpr const char *kSerial = "SLPS-25217";
     constexpr const char *kBootElf = "SLPS_252.17";
     constexpr const char *kBootCnfLine = "cdrom0:\\SLPS_252.17;1";
@@ -666,11 +666,12 @@ namespace
     }
 
     // Every guest thread: status, what it waits on, where it is (test runs: every 5 s and at the time limit).
-    void dumpThreads(const char *why)
+    // Answers the game's cycle count (0 before the runtime is there).
+    uint64_t dumpThreads(const char *why)
     {
         PS2Runtime *runtime = g_runtime.load();
         if (!runtime)
-            return;
+            return 0;
         const EeKernelSnapshot snapshot = runtime->eeScheduler().snapshot();
         std::printf("[threads] %s: cycle %llu, running thread %d\n", why, static_cast<unsigned long long>(snapshot.eeCycle),
                     snapshot.runningThreadId);
@@ -680,6 +681,7 @@ namespace
         for (const EeSemaphoreSnapshot &s : snapshot.semaphores)
             std::printf("[threads]   sema %d count %d/%d\n", s.id, s.count, s.maxCount);
         std::fflush(stdout);
+        return snapshot.eeCycle;
     }
 
     // Where the main game thread spends its time: its pc read every 0.5 ms for `milliseconds` (approximate: the
@@ -736,10 +738,21 @@ namespace
         std::thread([seconds] {
             const auto start = std::chrono::steady_clock::now();
             const char *sample = std::getenv("STAR_HOST_SAMPLE");
+            uint64_t cycleBefore = 0;
+            bool stoodStill = false;
             for (int elapsed = 5; elapsed < seconds; elapsed += 5)
             {
                 std::this_thread::sleep_until(start + std::chrono::seconds(elapsed));
-                dumpThreads((std::to_string(elapsed) + " s").c_str());
+                const uint64_t cycle = dumpThreads((std::to_string(elapsed) + " s").c_str());
+                // STAR 2026-12-12: a game that stands still (not one cycle in five seconds) says where every host
+                // thread is, once: such a run ends at its time limit like any other, and nothing else shows why.
+                if (cycle != 0 && cycle == cycleBefore && !stoodStill)
+                {
+                    stoodStill = true;
+                    std::printf("[threads] the game stands still (no cycle since %d s): every host thread\n", elapsed - 5);
+                    star::sampleHostThreads(400, true);
+                }
+                cycleBefore = cycle;
                 // STAR_SAMPLE_AT=<seconds, a multiple of 5> (default 5): when the samplers run.
                 const char *atText = std::getenv("STAR_SAMPLE_AT");
                 const int sampleAt = atText && *atText ? std::atoi(atText) : 5;
@@ -914,7 +927,7 @@ int main(int argc, char *argv[])
     if (seconds > 0)
         startTimeLimit(seconds);
 
-    say(std::string(kTitle) + ", version " + star::kVersion + "; disc image " + star::logName(iso));
+    say(std::string("STAR: Shadow Tower Abyss, version ") + star::kVersion + "; disc image " + star::logName(iso));
     // a hidden (test) run uses the program's own defaults, whatever the player has chosen (STAR_TEST_SETTINGS=1: reads
     // the file all the same, to test the file's names)
     const bool readSettings = !hidden || std::getenv("STAR_TEST_SETTINGS") != nullptr;
