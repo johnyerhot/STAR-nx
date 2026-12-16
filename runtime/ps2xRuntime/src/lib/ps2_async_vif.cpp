@@ -20,6 +20,21 @@
 #include <algorithm>
 #include <xmmintrin.h>
 
+namespace
+{
+    // STAR_LAG_TRACE=1 (tests): each VIF job's hand-over (K), start (S) and end (E) on the steady clock, for the input
+    // lag trace (star/game_fixes.cpp prints the pad reads and turns on the same clock).
+    void lagTrace(char what, size_t items, uint64_t tag)
+    {
+        static const bool on = [] { const char *v = std::getenv("STAR_LAG_TRACE"); return v && *v == '1'; }();
+        if (!on)
+            return;
+        std::printf("[lagt] %c %lld items %zu tag %llu\n", what,
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()),
+                    items, static_cast<unsigned long long>(tag));
+    }
+}
+
 void ps2xGsReleaseStall();
 bool ps2xGsStallNeedsRelease();
 void ps2xGsLendBegin(const uint8_t *data, size_t size); // gs_threaded_backend.cpp
@@ -272,6 +287,12 @@ namespace ps2x::asyncvif
         double s_sideSpacingMs = 0.0;
         std::vector<long long> s_passStarts;          // the worker's (setPassStarts)
         std::atomic<double> s_batchMs{0.0};
+        // noteFrameDrawn: the 3D frames' jobs numbered (worker) and the newest one through the renderer (GS thread)
+        uint32_t s_frameJobs = 0u;
+        std::atomic<uint32_t> s_frameDrawn{0u};
+        std::mutex s_frameDrawnMutex;
+        std::condition_variable s_frameDrawnCv;
+
         // notePictureStart / notePictureReady / pictureTimes: the last pictures of helper passes, by id
         struct PictureTime
         {
@@ -777,6 +798,7 @@ namespace ps2x::asyncvif
                 const Clock::time_point jobStart = Clock::now();
                 s_jobStartNs.store(std::chrono::duration_cast<std::chrono::nanoseconds>(jobStart.time_since_epoch()).count(), std::memory_order_relaxed);
                 traceEvent('S');
+                lagTrace('S', job.items.size(), job.tag);
                 _mm_setcsr(job.mxcsr);
                 t_fbrst = job.fbrst;
                 PS2Memory &memory = *worker.memory;
@@ -1014,9 +1036,38 @@ namespace ps2x::asyncvif
                         if (patch.item < job.items.size() && static_cast<size_t>(patch.offset) + sizeof(patch.bytes) <= job.items[patch.item].data.size())
                             std::memcpy(job.items[patch.item].data.data() + patch.offset, patch.bytes, sizeof(patch.bytes));
                 }
+                // STAR 2026-12-15 (input lag): with the renderer slower than the game (the heavy room's wide views)
+                // its queue grew to 3-4 frames (64 chunks of GIF data, or 150 ms) and every one of them was ~45 ms more
+                // between the pad and the screen: a turn showed after ~250 ms instead of ~100. A 3D job waits here
+                // until the renderer has drawn all but the last PS2X_GS_FRAMES_AHEAD frames before it (default 1: it
+                // may draw the frame before while this one runs; 0: it has drawn them all; -1 = no limit), at most
+                // 100 ms.
+                uint32_t frameJob = 0u;
+                if (std::any_of(job.items.begin(), job.items.end(), [](const Item &item)
+                                { return item.kind == ItemKind::Vif1 && item.data.size() >= 4096u; }))
+                {
+                    frameJob = ++s_frameJobs;
+                    static const int ahead = []
+                    { const char *v = std::getenv("PS2X_GS_FRAMES_AHEAD"); return v && *v ? std::clamp(std::atoi(v), -1, 64) : 1; }();
+                    if (ahead >= 0 && frameJob > static_cast<uint32_t>(ahead) + 1u)
+                    {
+                        std::unique_lock<std::mutex> lock(s_frameDrawnMutex);
+                        s_frameDrawnCv.wait_for(lock, std::chrono::milliseconds(100), [&]
+                                                { return s_frameDrawn.load(std::memory_order_acquire) + static_cast<uint32_t>(ahead) + 1u >= frameJob; });
+                        lock.unlock();
+                        lagTrace('W', frameJob, s_frameDrawn.load(std::memory_order_relaxed));
+                    }
+                }
                 execute(job.items);
                 if (memory.m_gifArbiter)
                     memory.m_gifArbiter->drain();
+                // STAR 2026-12-15: a 3D frame's job is numbered and a marker (kind 20) takes its number through the
+                // renderer (noteFrameDrawn; the picture recorder writes the newest one for each picture, list.txt "job")
+                if (frameJob != 0u)
+                {
+                    marker(20u, frameJob);
+                    lagTrace('J', frameJob, job.tag);
+                }
                 // STAR 2026-11-24: also when the own run is the frame's only picture (FramePlan::own and no pass: every
                 // sixth refresh or fewer). Then no pass is run, and without this both times stood still at whatever
                 // had sent the rate down: after an F1 catch (the GS busy for a second and more) the user's rate
@@ -1365,6 +1416,7 @@ namespace ps2x::asyncvif
                 }
                 publishGif(worker.gif);
                 traceEvent('E');
+                lagTrace('E', job.items.size(), job.tag);
                 if (stats)
                 {
                     const Clock::time_point now = Clock::now();
@@ -1570,6 +1622,16 @@ namespace ps2x::asyncvif
     {
         std::lock_guard<std::mutex> lock(s_pictureTimeMutex);
         s_pictureTimes[id & 127u] = {id, startNs, 0, 0};
+    }
+
+    void noteFrameDrawn(uint32_t job)
+    {
+        {
+            std::lock_guard<std::mutex> lock(s_frameDrawnMutex);
+            s_frameDrawn.store(job, std::memory_order_release);
+        }
+        s_frameDrawnCv.notify_all();
+        lagTrace('D', job, 0u);
     }
 
     void notePictureReady(uint32_t id, long long readyNs)
@@ -1794,6 +1856,7 @@ namespace ps2x::asyncvif
             job.fbrst = s_fbrstProvider ? s_fbrstProvider() : 0u;
         }
         traceEvent('K', static_cast<uint32_t>(job.items.size()));
+        lagTrace('K', job.items.size(), job.tag);
         const auto handStart = std::chrono::steady_clock::now();
         job.queuedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(handStart.time_since_epoch()).count();
         {

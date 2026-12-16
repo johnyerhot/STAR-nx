@@ -660,15 +660,72 @@ namespace star
             }
         }
 
+        // STAR 2026-12-15, input lag: the game builds the frame's camera before FUN_001c2db0 runs, so a turn made there
+        // showed one frame late (~38 ms in the heavy room). So the stick's turn is made just before the frame's logic
+        // (earlyTurnBegin, gameLogicHook; STAR_EARLY_TURN=0: as before), and walkOnGroundHook only zeroes the game's
+        // amounts.
+        // A frame that turns out not to walk on the ground (a menu, an event) gets the early turn taken back.
+        struct EarlyTurn
+        {
+            uint32_t player = 0u;   // the player as the last walk hook saw it
+            uint32_t camera = 0u;   // where the early turn went
+            float added = 0.0f;     // the early turn of the frame running now
+            bool pending = false;   // made at this frame's start, not yet confirmed by the walk hook
+            bool walked = false;    // the walk hook ran in the frame before
+        };
+        EarlyTurn g_early;          // the game thread only
+        bool earlyTurnOn()
+        {
+            static const bool on = [] { const char *v = std::getenv("STAR_EARLY_TURN"); return !(v && *v == '0'); }();
+            return on;
+        }
+        float turnSpeed()
+        {
+            return 0.04886922f * static_cast<float>(live().aimTurnPercent.load(std::memory_order_relaxed)) / 100.0f;
+        }
+
+        void earlyTurnBegin(uint8_t *rdram)
+        {
+            EarlyTurn &e = g_early;
+            if (e.pending && inRam(e.camera))
+                setGuestFloat(rdram, e.camera + 0x24u, guestFloat(rdram, e.camera + 0x24u) - e.added); // the frame before did not walk
+            e.pending = false;
+            const bool walked = e.walked;
+            e.walked = false;
+            if (!earlyTurnOn() || !walked)
+                return;
+            Aim aim;
+            if (!readAim(rdram, e.player, aim) || aim.type < 4)
+                return;
+            e.added = aim.x * turnSpeed() * aim.factor;
+            e.camera = aim.camera;
+            e.pending = true;
+            setGuestFloat(rdram, aim.camera + 0x24u, guestFloat(rdram, aim.camera + 0x24u) + e.added);
+        }
+
         void walkOnGroundHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             Aim aim;
             const uint32_t amounts = getRegU32(ctx, 5) & 0x1FFFFFFFu; // on the caller's stack
+            // STAR_LAG_TRACE=1 (tests): when the game's frame takes the right stick (the pad data it read), on the
+            // steady clock of the [lag] input lines and the VIF jobs' [lagt] lines
+            if (static const bool trace = [] { const char *v = std::getenv("STAR_LAG_TRACE"); return v && *v == '1'; }(); trace)
+            {
+                Aim seen;
+                const bool ok = readAim(rdram, getRegU32(ctx, 4), seen);
+                std::printf("[lagt] T %lld rx %u type %d aim %d yaw %.4f%c",
+                            static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()),
+                            rdram[kPadRaw + 4u], seen.type, ok ? 1 : 0, ok ? guestFloat(rdram, seen.camera + 0x24u) : 0.0f, 10);
+            }
+            g_early.player = getRegU32(ctx, 4);
+            g_early.walked = true;
+            const bool early = g_early.pending;
+            g_early.pending = false; // confirmed: this frame walks
             if (readAim(rdram, getRegU32(ctx, 4), aim) && aim.type >= 4 && inRam(amounts))
             {
                 // the game: yaw += (amount right - amount left) x 0.04886922 x the factors
-                const float speed = 0.04886922f * static_cast<float>(live().aimTurnPercent.load(std::memory_order_relaxed)) / 100.0f;
-                setGuestFloat(rdram, aim.camera + 0x24u, guestFloat(rdram, aim.camera + 0x24u) + aim.x * speed * aim.factor);
+                if (!early)
+                    setGuestFloat(rdram, aim.camera + 0x24u, guestFloat(rdram, aim.camera + 0x24u) + aim.x * turnSpeed() * aim.factor);
                 setGuestFloat(rdram, amounts + 0u, 0.0f);
                 setGuestFloat(rdram, amounts + 4u, 0.0f);
                 aimLog(rdram, aim, "turn");
@@ -1019,6 +1076,8 @@ namespace star
                 }
             }
             l.step = LateInput::Step::Idle;
+            if (ra == kGameLogic || ra == kGameLogicReturn)
+                earlyTurnBegin(rdram);
             g_gameLogic(rdram, ctx, runtime); // nothing after the call
         }
 

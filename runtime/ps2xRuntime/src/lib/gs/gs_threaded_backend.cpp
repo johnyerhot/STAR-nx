@@ -706,6 +706,8 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
                 std::memcpy(&high, payload + 20u, sizeof(high));
                 if (high == ps2x::asyncvif::kFrameDoubleMagic && payload[24] == 0x0Fu && ((low & 0xFFu) == 1u || (low & 0xFFu) == 2u))
                     ps2x::asyncvif::notePictureReady(low >> 8, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+                else if (high == ps2x::asyncvif::kFrameDoubleMagic && payload[24] == 0x0Fu && (low & 0xFFu) == 20u)
+                    ps2x::asyncvif::noteFrameDrawn(low >> 8);
             }
             if (opLog > 0.0)
             {
@@ -890,14 +892,15 @@ void GSThreadedBackend::RawGif(const uint8_t *data, uint32_t sizeBytes)
     // to 12 ms after its turn, and on a real screen the whole row of pictures then stood a refresh late until one was
     // left out to bring it back (the user: "struggling to keep up with in-between frames", F1 catches of 2026-11-27).
     // PS2X_GS_MARKER_PUBLISH=0: as before. (STAR 2026-11-30: and 8 and 9, which end a detached pass and the own run of
-    // a frame that has such passes: runtime/ps2_pass_helpers.h.)
+    // a frame that has such passes: runtime/ps2_pass_helpers.h. STAR 2026-12-15: and 20, the end of a 3D frame's job,
+    // which the worker may be waiting for: ps2_pass_helpers.h, noteFrameDrawn.)
     if (data && sizeBytes == 32u)
     {
         uint32_t low = 0u, high = 0u;
         std::memcpy(&low, data + 16u, sizeof(low));
         std::memcpy(&high, data + 20u, sizeof(high));
         const uint32_t kind = low & 0xFFu;
-        if (high == ps2x::asyncvif::kFrameDoubleMagic && data[24] == 0x0Fu && (kind == 1u || kind == 4u || kind == 6u || kind == 8u || kind == 9u))
+        if (high == ps2x::asyncvif::kFrameDoubleMagic && data[24] == 0x0Fu && (kind == 1u || kind == 4u || kind == 6u || kind == 8u || kind == 9u || kind == 20u))
         {
             static const bool on = []
             { const char *v = std::getenv("PS2X_GS_MARKER_PUBLISH"); return !(v && *v == '0'); }();

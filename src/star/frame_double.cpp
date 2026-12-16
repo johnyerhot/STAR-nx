@@ -879,6 +879,22 @@ namespace star
             const bool smooth = live().smooth60.load(std::memory_order_relaxed);
             if (!smooth)
                 s.havePrevious = false;
+            // STAR_LAG_TRACE=1 (tests): the camera each job draws with, on the steady clock of the input lag trace
+            static const bool lagTrace = [] { const char *v = std::getenv("STAR_LAG_TRACE"); return v && *v == '1'; }();
+            if (lagTrace)
+                for (size_t i = 0; i < items.size(); ++i)
+                {
+                    const ps2x::asyncvif::Item &item = items[i];
+                    Scene found;
+                    if (item.kind != ps2x::asyncvif::ItemKind::Vif1 || item.data.size() < 4096u ||
+                        !readScene(item.data.data(), item.data.size(), i, found) || found.view.empty())
+                        continue;
+                    const Mat4 v = load(item.data.data() + found.view[0].offset);
+                    std::printf("[lagt] V %lld view %.4f %.4f %.4f | %.4f %.4f %.4f%c",
+                                static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()),
+                                v.m[0][0], v.m[0][1], v.m[0][2], v.m[2][0], v.m[2][1], v.m[2][2], 10);
+                    break;
+                }
             for (size_t i = 0; smooth && i < items.size(); ++i)
             {
                 const ps2x::asyncvif::Item &item = items[i];

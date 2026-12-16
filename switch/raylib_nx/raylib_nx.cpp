@@ -84,12 +84,15 @@ namespace
         if (const int walk = g_benchWalk.load(std::memory_order_relaxed))
         {
             const int side = (armTicksToNs(now) / 2'000'000'000ull) % 2 ? -JOYSTICK_MAX : JOYSTICK_MAX;
-            if (walk == 5)
+            if (walk == 5 || walk == 6 || walk == 7)
             {
                 // input lag (bench --lag): 2 s still, turn right 1 s, 2 s still, turn left 1 s; each change logged with
-                // the steady clock the picture recorder stamps its pictures with (PS2X_PCSX2_RING list.txt "at")
+                // the steady clock the picture recorder stamps its pictures with (PS2X_PCSX2_RING list.txt "at");
+                // 6 (--lag-right) / 7 (--lag-left) turn one way only: 2 s still, turn 1 s
                 const uint64_t at = (armTicksToNs(now) / 1'000'000ull) % 6000u;
-                const int phase = at < 2000 ? 0 : at < 3000 ? 1 : at < 5000 ? 2 : 3;
+                int phase = at < 2000 ? 0 : at < 3000 ? 1 : at < 5000 ? 2 : 3;
+                if (walk != 5)
+                    phase = at % 3000 < 2000 ? 0 : walk == 6 ? 1 : 3;
                 g_sticks[1] = phase == 1 ? HidAnalogStickState{JOYSTICK_MAX, 0} : phase == 3 ? HidAnalogStickState{-JOYSTICK_MAX, 0} : HidAnalogStickState{0, 0};
                 static int lastPhase = -1;
                 if (phase != lastPhase)

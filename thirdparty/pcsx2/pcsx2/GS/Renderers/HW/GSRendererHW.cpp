@@ -5996,6 +5996,11 @@ static void ReleaseOwnPictures()
 void GSRendererHW::FrameDoubleMarker(u32 arg)
 {
 	const u32 kind = arg & 0xFFu, id = arg >> 8;
+	if (kind == 20) // STAR_LAG_TRACE: the number of the 3D frame's job drawn last (GSRenderer::RingNote)
+	{
+		m_ring_job = id;
+		return;
+	}
 	pcsx2gs::PaceNote(kind, id);
 	// Kinds: 1 keep the picture, 2 the kept picture again, 3 the extra passes begin (the frame buffer is saved),
 	// 4 they are over (it is put back), 5 the game's own run of a frame begins, 6 a frame without passes is over.

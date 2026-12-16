@@ -819,7 +819,15 @@ void GSRenderer::RingNote(GSTexture* src, const GSVector4& uv, u32 id, char kind
 		const int n = value && *value ? std::atoi(value) : 0;
 		return static_cast<size_t>(n >= 16 && n <= 20000 ? n : 512);
 	}();
-	constexpr int kWidth = 480, kHeight = 360;
+	// PS2X_PCSX2_RING_SIZE=<w>x<h> (tests): smaller pictures (an input lag test needs only a strip; more fit and save fast)
+	static const std::pair<int, int> kSize = [] {
+		const char* value = std::getenv("PS2X_PCSX2_RING_SIZE");
+		int w = 0, h = 0;
+		if (value && std::sscanf(value, "%dx%d", &w, &h) == 2 && w >= 16 && h >= 4 && w <= 480 && h <= 360)
+			return std::make_pair(w, h);
+		return std::make_pair(480, 360);
+	}();
+	const int kWidth = kSize.first, kHeight = kSize.second;
 	if (m_ring.empty())
 		m_ring.resize(kCount);
 	RingEntry& entry = m_ring[m_ring_next];
@@ -832,6 +840,7 @@ void GSRenderer::RingNote(GSTexture* src, const GSVector4& uv, u32 id, char kind
 	entry.id = id;
 	entry.kind = kind;
 	entry.time = pcsx2gs::FrameClock();
+	entry.job = m_ring_job;
 	entry.used = true;
 	for (int i = 0; i < 9; i++)
 		entry.stats[i] = stats ? stats[i] : 0.0f;
@@ -859,9 +868,9 @@ void GSRenderer::RingSaveIfAsked()
 		if (entry.tex->Save(folder + "/" + name))
 		{
 			if (list)
-				std::fprintf(list, "%s  %.1f ms before the newest; draws %.0f prims %.0f uploads %.0f copies %.0f passes %.0f barriers %.0f readbacks %.0f; frame buffer %.0fx%.0f; at %lld ns\n",
+				std::fprintf(list, "%s  %.1f ms before the newest; draws %.0f prims %.0f uploads %.0f copies %.0f passes %.0f barriers %.0f readbacks %.0f; frame buffer %.0fx%.0f; at %lld ns job %u\n",
 					name, static_cast<double>(newest - entry.time) / 1e6, entry.stats[0], entry.stats[1], entry.stats[2], entry.stats[3],
-					entry.stats[4], entry.stats[5], entry.stats[6], entry.stats[7], entry.stats[8], static_cast<long long>(entry.time));
+					entry.stats[4], entry.stats[5], entry.stats[6], entry.stats[7], entry.stats[8], static_cast<long long>(entry.time), entry.job);
 			written++;
 		}
 	}

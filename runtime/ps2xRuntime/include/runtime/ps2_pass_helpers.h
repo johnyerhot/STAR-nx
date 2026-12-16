@@ -119,6 +119,9 @@ namespace ps2x::asyncvif
     // the end; the frame doubler asks a frame or two later and times the next passes by it. false: not known (yet).
     void notePictureStart(uint32_t id, long long startNs);
     void notePictureReady(uint32_t id, long long readyNs);
+    // STAR 2026-12-15: a 3D frame's job number (marker kind 20) has gone through the renderer (the GS thread). The
+    // worker holds a 3D job back while the renderer is too many frames behind (PS2X_GS_FRAMES_AHEAD).
+    void noteFrameDrawn(uint32_t job);
     bool pictureTimes(uint32_t id, long long &startNs, long long &readyNs);
     // (and, for a detached pass's picture: when the pass was done and its packets handed to the GIF stage; 0: not known)
     long long pictureHandedNs(uint32_t id);

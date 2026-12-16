@@ -89,6 +89,10 @@ namespace
                 g_benchWalk = 4;
             else if (arg == "--lag")
                 g_benchWalk = 5;
+            else if (arg == "--lag-right")
+                g_benchWalk = 6;
+            else if (arg == "--lag-left")
+                g_benchWalk = 7;
             else if (arg == "--press" && hasValue)
                 g_benchPresses.push_back(std::atoi(__system_argv[++i]));
             else if (arg == "--return" && hasValue)
@@ -127,7 +131,7 @@ namespace
     void benchMain()
     {
         std::printf("[bench] %d s, the state loaded at %d s, settling 8 s%s\n", g_benchSeconds, g_benchLoadAt,
-                    g_benchWalk == 5 ? ", input lag turns" : g_benchWalk == 4 ? ", turning" : g_benchWalk == 2 ? ", walking slowly back" : g_benchWalk ? ", walking" : "");
+                    g_benchWalk >= 5 ? ", input lag turns" : g_benchWalk == 4 ? ", turning" : g_benchWalk == 2 ? ", walking slowly back" : g_benchWalk ? ", walking" : "");
         if (!g_benchPresses.empty())
             std::thread([] {
                 std::vector<int> at = g_benchPresses;

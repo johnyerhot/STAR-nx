@@ -34,6 +34,7 @@ protected:
 	virtual GSTexture* GetFeedbackOutput(float& scale) { return nullptr; }
 
 public:
+	u32 m_ring_job = 0; // STAR_LAG_TRACE: set by GSRendererHW::FrameDoubleMarker (kind 20)
 	GSRenderer();
 	virtual ~GSRenderer();
 
@@ -155,6 +156,7 @@ private:
 		char kind = 0;  // k = one of the host's in-between pictures, v = an ordinary vsync's picture
 		float stats[9] = {};
 		s64 time = 0;
+		u32 job = 0;    // STAR_LAG_TRACE: the newest 3D frame's job the GS had when the picture was noted
 		bool used = false;
 	};
 	std::vector<RingEntry> m_ring;
