@@ -168,6 +168,16 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   15-45 drawing. Next lever: a stick live view (turn each job's camera by the stick at prepare time, like the
   mouse's low-delay look; the in-view margins must carry over).
 
+  **Upstream 0.9.4-0.9.6 merged (2026-12-16).** README.md stays STAR-NX's; upstream's README changes are in
+  README-STAR-PC.md. gs_threaded_backend.cpp and GSDeviceVK.cpp are LF here and CRLF upstream: merge them with the
+  line ends stripped (git merge-file), or every line conflicts. Heavy room `--turn` 25.95/25.62/26.30 (before
+  26.18/26.12), hallway `--walk` 30.37/30.27. Turn lag the same within the noise: 5 runs each, the turn lag lands in a
+  fast (~85-95 ms) or a slow (~145 ms) mode per run and direction. Per-job J -> D (tools: drawlag.py turn lag,
+  jobdraw.py J -> D and frames behind at the wait) median 20 ms before / 27 after, overlapping; no merged change
+  explains it (the renderer's load clock reads, the shader-build and GPU-wait timers, the VIF helper fix for
+  smooth-motion passes only). PS2X_PCSX2_KEPT_KICK=0 (upstream's early command-buffer send when pictures are left out)
+  no better. Blind play test: "not a huge deal, pretty decent".
+
 ## Measuring
 
 - Bench: `python3 -I switch/bench.py <switch-ip> --nro build-switch/bin/STAR.nro --bench 60 --walk
