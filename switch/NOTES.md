@@ -142,6 +142,12 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   30 fps needs ~15% less game-thread work. Its profile is flat: guest code ~55% (libvu0 sceVu0RotMatrixY/Z, MulMatrix,
   ecossin, ApplyMatrix ~8% together), callGuestFunction ~4-7% (its function-table load misses; TLS read of the jump
   serial), checkpoints ~5%, VIF1 chain gather memmove ~3%.
+  libvu0 native (c93ef0f, star/native_vu0.cpp; STAR_NATIVE_VU0=0 off): sceVu0RotMatrixX/Y/Z, _sceVu0ecossin,
+  MulMatrix, ApplyMatrix with the same ops, overflow paths, registers and checkpoints; STAR_NATIVE_VU0_CHECK=1 compared
+  ~6M calls (whole R5900Context + output memory), 0 differ. Heavy room 25.47/25.83/25.67/25.55 (avg 25.63) ->
+  25.9/26.0/26.05/26.38 (avg 26.08). Calls/s in the room: ecossin ~26k, RotY/Z ~12k each, ApplyMatrix ~18k.
+  Tried, worse (reverted): g_guestJumpSerial as a relaxed global instead of thread_local (removes the
+  __aarch64_read_tp call per guest call, but 25.55/25.53/25.63; perhaps a shared cache line).
 
 ## Measuring
 
