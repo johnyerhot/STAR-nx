@@ -33,6 +33,8 @@ namespace
         Handle handle = INVALID_HANDLE;
         std::string name;                                 // ThreadNaming (starProfNameThread)
         bool recordPcs = false;                           // the thread STAR_PROF_PCS names (default VUThread)
+        bool inclusive = false;                           // the thread STAR_PROF_INCLUSIVE names: time with callees
+        std::unordered_map<uint32_t, uint32_t> incl;      // symbol index -> samples it was on the stack (once a sample)
         std::unordered_map<uint64_t, uint32_t> pcs;       // image offset -> samples, for addr2line on the PC
         uint64_t samples = 0;
         uint32_t failures = 0;
@@ -184,6 +186,15 @@ namespace
                 std::printf("[prof]   %5.1f%% %s  <- %s (%u), %s (%u)\n", pct, symbolName(top[i].first),
                             symbolName(best[0]), bestCount[0], symbolName(best[1]), bestCount[1]);
             }
+            if (ts.inclusive && !ts.incl.empty())
+            {
+                // time including callees (each function once a sample, anywhere on the frame-pointer chain)
+                std::vector<std::pair<uint32_t, uint32_t>> incl(ts.incl.begin(), ts.incl.end());
+                std::sort(incl.begin(), incl.end(), [](auto &a, auto &b) { return a.second > b.second; });
+                for (size_t i = 0; i < incl.size() && i < 60; ++i)
+                    std::printf("[prof-incl] %5.1f%% %s\n", 100.0 * incl[i].second / static_cast<double>(ts.samples), symbolName(incl[i].first));
+                ts.incl.clear();
+            }
             if (!ts.pcs.empty())
             {
                 // the 400 most sampled instructions, for tools: addr2line -e STAR -f -i on the offsets
@@ -273,6 +284,33 @@ namespace
                     }
                 }
                 ++ts.callers[(static_cast<uint64_t>(fn) << 32) | named];
+                if (ts.inclusive)
+                {
+                    uint32_t seen[96];
+                    int count = 0;
+                    auto add = [&](uint32_t f) {
+                        if (f == kUnknown)
+                            return;
+                        for (int i = 0; i < count; ++i)
+                            if (seen[i] == f)
+                                return;
+                        if (count < 96)
+                            seen[count++] = f;
+                    };
+                    add(fn);
+                    add(caller); // (a leaf without a frame of its own: lr names the caller)
+                    uint64_t fp = ctx.fp;
+                    for (int depth = 0; depth < 90; ++depth)
+                    {
+                        if (fp == 0 || (fp & 0xF) || fp < ctx.sp || fp - ctx.sp > (16u << 20))
+                            break;
+                        const uint64_t *frame = reinterpret_cast<const uint64_t *>(fp);
+                        add(findSymbol(frame[1]));
+                        fp = frame[0];
+                    }
+                    for (int i = 0; i < count; ++i)
+                        ++ts.incl[seen[i]];
+                }
             }
             mutexUnlock(&g_lock);
             const double seconds = armTicksToNs(armGetSystemTick() - windowStart) / 1e9;
@@ -310,12 +348,15 @@ void starProfNameThread(Handle handle, const char *name)
     // (a new thread names itself before its creator registers it: the name comes first then, the registration finds it)
     const char *pcThread = std::getenv("STAR_PROF_PCS");
     const bool recordPcs = std::strcmp(name, pcThread ? pcThread : "VUThread") == 0;
+    const char *inclThread = std::getenv("STAR_PROF_INCLUSIVE");
+    const bool inclusive = inclThread && std::strcmp(name, inclThread) == 0;
     bool found = false;
     for (ThreadStats &ts : g_threads)
         if (ts.handle == handle)
         {
             ts.name = name;
             ts.recordPcs = recordPcs;
+            ts.inclusive = inclusive;
             found = true;
         }
     if (!found)
@@ -324,6 +365,7 @@ void starProfNameThread(Handle handle, const char *name)
         ts.handle = handle;
         ts.name = name;
         ts.recordPcs = recordPcs;
+        ts.inclusive = inclusive;
         g_threads.push_back(std::move(ts));
     }
     mutexUnlock(&g_lock);
