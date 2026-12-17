@@ -410,3 +410,9 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    never sleeps (PS2X_PACING_STATS: no waits; eeCpu 97%): the game thread's "waits" were the logo seconds. 3.7x left.
 4. Not CPU: Switch controls for the hotkeys (F2 menu). (The .iso is on the SD card since Dec 13.)
 5. The user declined trying the 4th core (forwarder / core 3) for now.
+
+## Dec 16: codegen, inline RAM accesses + fewer pc stores (686fc5e, local)
+- READ/WRITE macros: RAM (< 0x10000000) inline + likely; the rest in cold helpers. GCC had put the RAM path out of line.
+- Recompiler stores ctx->pc only before calls/branches (PS2X_CODEGEN_PC=all = old). Regenerate generated/ after recompiler changes.
+- Hallway walk 17.9 -> 21.27/21.55 fps; heavy room turn 30.2 (capped). FUN_0016d380 6715 -> ~2700 insns.
+- Tried __restrict on rdram: ~1% fewer insns, but risky across calls that write guest RAM. Not used.
