@@ -1959,26 +1959,43 @@ namespace ps2x::asyncvif
         const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(now - start).count();
         if (us < static_cast<int64_t>(delay * 1e6))
             return;
-        const size_t index = next.fetch_add(1u, std::memory_order_relaxed);
-        if (index >= kCapacity)
-            return;
-        // Thread letters: v = VUThread, g = GIFThread, e = any other (in practice the game thread).
-        const char thread = t_onWorker ? 'v' : t_onGifStage ? 'g' : 'e';
-        records[index] = Record{us, arg, code, thread};
-        if (written.fetch_add(1u, std::memory_order_acq_rel) + 1u != kCapacity)
-            return;
+        // PS2X_MTVU_TRACE_SECONDS=<s>: stop after that long and write what there is (for scenes that never fill the buffer)
+        static const double seconds = [] { const char *v = std::getenv("PS2X_MTVU_TRACE_SECONDS"); return v && *v ? std::atof(v) : 0.0; }();
+        size_t count = kCapacity;
+        if (seconds > 0.0 && us >= static_cast<int64_t>((delay + seconds) * 1e6))
+        {
+            static std::atomic<bool> stopped{false};
+            if (stopped.exchange(true))
+                return;
+            count = next.exchange(kCapacity, std::memory_order_acq_rel);
+            if (count >= kCapacity)
+                return; // full already: written when it filled
+            while (written.load(std::memory_order_acquire) < count)
+                std::this_thread::yield();
+        }
+        else
+        {
+            const size_t index = next.fetch_add(1u, std::memory_order_relaxed);
+            if (index >= kCapacity)
+                return;
+            // Thread letters: v = VUThread, g = GIFThread, e = any other (in practice the game thread).
+            const char thread = t_onWorker ? 'v' : t_onGifStage ? 'g' : 'e';
+            records[index] = Record{us, arg, code, thread};
+            if (written.fetch_add(1u, std::memory_order_acq_rel) + 1u != kCapacity)
+                return;
+        }
         // PS2X_MTVU_TRACE_LOG=1: to the log as "[mtvu-t] ..." lines instead (the Switch's network log; no file to fetch)
         static const bool toLog = [] { const char *v = std::getenv("PS2X_MTVU_TRACE_LOG"); return v && *v == '1'; }();
         if (toLog)
         {
-            for (size_t i = 0; i < kCapacity; ++i)
+            for (size_t i = 0; i < count; ++i)
                 std::fprintf(stderr, "[mtvu-t] %lld %c %x %c\n", static_cast<long long>(records[i].us), records[i].code,
                              records[i].arg, records[i].thread);
             std::fprintf(stderr, "[mtvu] trace written to the log\n");
         }
         else if (FILE *out = std::fopen("mtvu_trace.txt", "w"))
         {
-            for (size_t i = 0; i < kCapacity; ++i)
+            for (size_t i = 0; i < count; ++i)
                 std::fprintf(out, "%lld %c %x %c\n", static_cast<long long>(records[i].us), records[i].code, records[i].arg,
                              records[i].thread);
             std::fclose(out);
