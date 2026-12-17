@@ -416,3 +416,19 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 - Recompiler stores ctx->pc only before calls/branches (PS2X_CODEGEN_PC=all = old). Regenerate generated/ after recompiler changes.
 - Hallway walk 17.9 -> 21.27/21.55 fps; heavy room turn 30.2 (capped). FUN_0016d380 6715 -> ~2700 insns.
 - Tried __restrict on rdram: ~1% fewer insns, but risky across calls that write guest RAM. Not used.
+
+## Dec 16 evening: bug room (bugroom-20261216.state, `--turn`)
+- User's save: room with several moving bug enemies, objects on the ground, shadows. Saved as
+  ~/projects/STAR-switch-pull/bugroom-20261216.state (now the SD's quick.state).
+- Pre-codegen build (STAR-classic-baseline.nro) 18.65 fps; after 686fc5e 22.05 / 22.15.
+- VU1-bound: one big VU1 job per frame, ~40 ms of VU thread CPU (not preemption: kernel CPU time = samples);
+  frame ~46 ms = kick 3.5 ms after the flip + 40 ms job + ~2.4 ms to the vblank. Game thread ~26 ms a frame.
+  For 30 fps the job must get to ~27 ms. Trace: `--env PS2X_MTVU_TRACE=30 --env PS2X_MTVU_TRACE_SECONDS=20`
+  (17f50f6), then `bench.py --get STAR/mtvu_trace.txt:<file>`.
+- In generated VU1 code: FMACs 22%, VU memory 19%, DIV/SQRT 14%, clip queue 10%, segment entry loads ~10%,
+  exit stores ~4%, ready/stall + entry checks ~6%. Hot programs: 0x800 vertex program 19% of the VU thread,
+  0xEC8 12.8%, shadow volumes (image 39813c50, entry 33c0) 9.3% + STAR's programStart 4%, 0x0 8.5%, 0x1B80 7%.
+- Direct clips (2471366, VU1_RECOMP_CLIP_DIRECT=0 off): 23.73 / 24.67 / 24.55 fps. Verifier (PS2X_VU1_VERIFY=obs)
+  12015 vs 12017 mismatches before: unchanged (the fast FMACs' rounding).
+- Next candidates: the per-vertex loop crosses ~4 segments a pass, each storing/reloading ~16 vf (raw + norm);
+  status-flag records like the clip ones; shadow volume program natively.
