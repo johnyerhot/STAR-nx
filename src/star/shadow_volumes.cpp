@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <vector>
 
 namespace star
@@ -195,6 +196,24 @@ namespace star
             std::memcpy(out.data() + at, words, 16);
         }
 
+        // One triangle of a list (the packet's tag says PRMODE then three XYZF2): 64 bytes at once.
+        void putTriangle(Batch &b, bool add, const ScreenPoint &p0, const ScreenPoint &p1, const ScreenPoint &p2)
+        {
+            std::vector<uint8_t> &out = *b.out;
+            const size_t at = out.size();
+            out.resize(at + 64u);
+            uint8_t *d = out.data() + at;
+            const uint64_t ad[2] = {add ? b.prmodeAdd : b.prmodeSub, 0x1Bu};
+            std::memcpy(d, ad, 16);
+            const ScreenPoint *const pts[3] = {&p0, &p1, &p2};
+            for (int v = 0; v < 3; ++v)
+            {
+                const uint32_t words[4] = {static_cast<uint32_t>(pts[v]->x), static_cast<uint32_t>(pts[v]->y), static_cast<uint32_t>(pts[v]->z), 16u};
+                std::memcpy(d + 16 + 16 * v, words, 16);
+            }
+            ++b.triangles;
+        }
+
         // One convex polygon (clip space, wound outward; `planes` = the planes some corner is outside of), cut to the
         // view, as triangles adding (front on screen) or subtracting (back), or always adding (the near cap).
         void emitPoly(Batch &b, Poly poly, unsigned planes, bool forceAdd)
@@ -215,13 +234,22 @@ namespace star
             }
             const bool add = forceAdd || area > 0.0;
             for (int i = 1; i + 1 < poly.n; ++i)
+                putTriangle(b, add, pts[0], pts[i], pts[i + 1]);
+        }
+
+        // A convex face of a prism with no corner outside the view (nothing to cut): its corners' projections are
+        // shared with the prism's other faces. The same triangles as emitPoly makes of it.
+        void emitFace(Batch &b, const ScreenPoint *const *pts, int n)
+        {
+            double area = 0.0;
+            for (int i = 0; i < n; ++i)
             {
-                put(*b.out, add ? b.prmodeAdd : b.prmodeSub, 0x1Bu);
-                putVertex(*b.out, pts[0]);
-                putVertex(*b.out, pts[i]);
-                putVertex(*b.out, pts[i + 1]);
-                ++b.triangles;
+                const ScreenPoint &p = *pts[i], &q = *pts[(i + 1) % n];
+                area += p.fx * q.fy - q.fx * p.fy;
             }
+            const bool add = area > 0.0;
+            for (int i = 1; i + 1 < n; ++i)
+                putTriangle(b, add, *pts[0], *pts[i], *pts[i + 1]);
         }
 
         // The near plane's cut through a convex prism (6 corners, 9 edges): the points where edges cross z + w = 0,
@@ -268,15 +296,26 @@ namespace star
                 anyOut |= outcode(c[i]);
                 (c[i].z + c[i].w < 0.0 ? behind : front) = true;
             }
+            // Nothing to cut (no corner outside the view or behind the near plane): each corner projected once.
+            // STAR_VOLUME_FAST=0: every face through emitPoly, as before.
+            static const bool fastOn = [] { const char *v = std::getenv("STAR_VOLUME_FAST"); return !(v && *v == '0'); }();
+            const bool fast = fastOn && anyOut == 0u && !behind;
+            std::array<ScreenPoint, 6> screen;
+            if (fast)
+                for (size_t i = 0; i < 6; ++i)
+                    screen[i] = project(b, c[i]);
             // faces, each wound outward (checked against the prism's middle in world space)
             static constexpr int kFaces[5][4] = {{0, 1, 2, -1}, {3, 5, 4, -1}, {0, 3, 4, 1}, {1, 4, 5, 2}, {2, 5, 3, 0}};
             double mx = 0.0, my = 0.0, mz = 0.0;
             for (const V4 &p : world)
             {
-                mx += p.x / 6.0;
-                my += p.y / 6.0;
-                mz += p.z / 6.0;
+                mx += p.x;
+                my += p.y;
+                mz += p.z;
             }
+            mx /= 6.0;
+            my /= 6.0;
+            mz /= 6.0;
             for (const auto &f : kFaces)
             {
                 const int n = f[3] < 0 ? 3 : 4;
@@ -284,6 +323,14 @@ namespace star
                 const double ux = p1.x - a.x, uy = p1.y - a.y, uz = p1.z - a.z, vx = p2.x - a.x, vy = p2.y - a.y, vz = p2.z - a.z;
                 const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
                 const bool inward = nx * (a.x - mx) + ny * (a.y - my) + nz * (a.z - mz) < 0.0;
+                if (fast)
+                {
+                    const ScreenPoint *pts[4];
+                    for (int i = 0; i < n; ++i)
+                        pts[i] = &screen[static_cast<size_t>(f[inward ? n - 1 - i : i])];
+                    emitFace(b, pts, n);
+                    continue;
+                }
                 Poly poly;
                 for (int i = 0; i < n; ++i)
                     poly.add(c[static_cast<size_t>(f[inward ? n - 1 - i : i])]);
@@ -323,9 +370,13 @@ namespace star
             const uint8_t *vu = nullptr;
             uint32_t qwords = 0;
             int16_t slot[256];
-            Matrix m[64];
+            union // (constructed one by one as they are loaded: a batch uses a few of the 64)
+            {
+                Matrix m[64];
+            };
             int used = 0;
             explicit Bones(const uint8_t *data, uint32_t count) : vu(data), qwords(count) { std::fill(std::begin(slot), std::end(slot), int16_t{-1}); }
+            ~Bones() {}
             const Matrix *get(uint32_t bone)
             {
                 if (bone >= 256u || 24u + 4u * bone + 4u > qwords)
@@ -335,6 +386,7 @@ namespace star
                     if (used >= 64)
                         return nullptr;
                     slot[bone] = static_cast<int16_t>(used);
+                    new (&m[used]) Matrix();
                     m[used++].load(vu, 24u + 4u * bone);
                 }
                 return &m[slot[bone]];
@@ -525,19 +577,30 @@ namespace star
             closeMarkers(out, tagAt);
         }
 
-        void programStart(uint32_t startPc, uint32_t top, uint8_t *vu, uint32_t vuSize, uint32_t owner, std::vector<uint8_t> &out)
+        // STAR_VOLUME_NATIVE=0: the game's program draws its prisms as before (and only the ones it drops are made
+        // here). Default: every prism made here and the program not run (ps2x::vu1hooks: the hook returns true), as
+        // the program would draw them plus the near ones: the program was ~10% of the VU thread in the bug room.
+        bool nativeVolumes()
+        {
+            static const bool on = [] { const char *v = std::getenv("STAR_VOLUME_NATIVE"); return !(v && *v == '0'); }();
+            return on;
+        }
+
+        // true: the program's work is done here, it is not run
+        bool programStart(uint32_t startPc, uint32_t top, uint8_t *vu, uint32_t vuSize, uint32_t owner, std::vector<uint8_t> &out)
         {
             const bool near = live().nearShadows.load(std::memory_order_relaxed);
             const bool walls = live().shadowWalls.load(std::memory_order_relaxed);
-            if (startPc != kVolumeProgram || (!near && !walls))
-                return;
+            bool native = nativeVolumes();
+            if (startPc != kVolumeProgram || (!near && !walls && !native))
+                return false;
             const uint32_t qwords = vuSize / 16u;
             const uint32_t h = top + kHeader;
             if (h + 17u > qwords || vuU64(vu, h, 1) != 0x4E4E44E44E4E4E44ull || (vuU64(vu, h, 0) & 0xFFFFu) != 0x8001u)
-                return;
+                return false;
             const int32_t count = vuInt(vu, h + 1u, 0) + 1;
             if (count <= 0 || static_cast<uint32_t>(count) * 3u > kHeader)
-                return;
+                return false;
             Batch b;
             b.out = &out;
             b.clip.load(vu, 4u);
@@ -545,7 +608,7 @@ namespace star
             const V4 light{vuFloat(vu, h + 16u, 0), vuFloat(vu, h + 16u, 1), vuFloat(vu, h + 16u, 2), 0.0};
             const double length = std::sqrt(light.x * light.x + light.y * light.y + light.z * light.z);
             if (!(length > 0.0))
-                return;
+                return false;
             Bones bones(vu, qwords);
             if (walls)
                 sendWalls(vu, h, top, count, bones, light, length, out); // 2.
@@ -639,8 +702,14 @@ namespace star
             // in the in-between pictures they turn with the view while a shadow made here would not. Left as the game
             // has them. (A precaution: in the tests they sent no volume batches at all, STAR_VOLUME_LOG "of the
             // player's own". The black spikes in fast turns were another thing: frame_double.cpp, kMoreBones.)
-            if (!near || (owner & 0x100u) != 0u)
-                return;
+            // native: every corner's bone must be at hand (Bones holds 64), or the program runs for this batch
+            if (native)
+                for (uint32_t at = top; at < top + static_cast<uint32_t>(count) * 3u && native; ++at)
+                    native = bones.get(static_cast<uint32_t>(vuInt(vu, at, 3)) & 0xFFFFu) != nullptr;
+            // (native: the program's own prisms are made below in any case)
+            const bool nearHere = near && (owner & 0x100u) == 0u;
+            if (!nearHere && !native)
+                return false;
 
             // 1. the prisms the program will drop
             for (int i = 0; i < 3; ++i)
@@ -651,7 +720,9 @@ namespace star
             b.prmodeSub = vuU64(vu, h + 3u, 0);
             b.prmodeAdd = vuU64(vu, h + 5u, 0);
             const bool all = allHere();
+            const size_t emptyAt = out.size();
             const size_t tagAt = out.size();
+            out.reserve(out.size() + 16u + static_cast<size_t>(count) * 8u * 64u); // a prism is 8 triangles uncut
             put(out, 0, 0); // the GIF tag, filled in below
             uint64_t prisms = 0;
             for (int32_t k = 0; k < count; ++k)
@@ -683,8 +754,8 @@ namespace star
                     bool dropped = false;
                     for (int j = 0; j < 3 && !dropped; ++j)
                         dropped = nearOrOutside(b.clip.apply(world[static_cast<size_t>(j)]));
-                    if (!dropped)
-                        continue; // the program draws this one
+                    if (dropped ? !nearHere : !native)
+                        continue; // dropped and not wanted here, or the program draws this one
                 }
                 for (size_t j = 0; j < 3; ++j)
                     world[j + 3u] = {world[j].x + light.x, world[j].y + light.y, world[j].z + light.z, 1.0};
@@ -694,7 +765,7 @@ namespace star
             if (b.triangles == 0u)
             {
                 out.resize(tagAt);
-                return;
+                return native && out.size() == emptyAt;
             }
             // GIF tag: NLOOP triangles, EOP, PRE, PRIM 3 (triangles), PACKED, 4 registers: A+D (PRMODE), 3 x XYZF2
             const uint64_t tag = static_cast<uint64_t>(b.triangles) | (1ull << 15) | (1ull << 46) | (3ull << 47) | (4ull << 60);
@@ -703,23 +774,21 @@ namespace star
             std::memcpy(out.data() + tagAt + 8, &regs, 8);
             g_made.fetch_add(b.triangles, std::memory_order_relaxed);
             g_prisms.fetch_add(prisms, std::memory_order_relaxed);
+            return native;
         }
 
-        void hook(uint32_t startPc, uint32_t top, uint8_t *vu, uint32_t vuSize, uint32_t owner, std::vector<uint8_t> &out)
+        bool hook(uint32_t startPc, uint32_t top, uint8_t *vu, uint32_t vuSize, uint32_t owner, std::vector<uint8_t> &out)
         {
             // STAR_VOLUME_LOG=1 (tests): once a second, the time spent here and what was made
             static const bool log = [] { const char *v = std::getenv("STAR_VOLUME_LOG"); return v && *v == '1'; }();
             if (!log)
-            {
-                programStart(startPc, top, vu, vuSize, owner, out);
-                return;
-            }
+                return programStart(startPc, top, vu, vuSize, owner, out);
             static auto windowStart = std::chrono::steady_clock::now();
             static double spentMs = 0.0;
             static uint64_t starts = 0, made = 0, prisms = 0, own = 0;
             const auto t0 = std::chrono::steady_clock::now();
             const uint64_t m0 = g_made.load(), p0 = g_prisms.load();
-            programStart(startPc, top, vu, vuSize, owner, out);
+            const bool replaced = programStart(startPc, top, vu, vuSize, owner, out);
             const auto t1 = std::chrono::steady_clock::now();
             spentMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
             starts += startPc == kVolumeProgram ? 1u : 0u;
@@ -735,6 +804,7 @@ namespace star
                 spentMs = 0.0;
                 starts = made = prisms = own = 0;
             }
+            return replaced;
         }
     }
 

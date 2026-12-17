@@ -79,9 +79,12 @@ namespace
         uint32_t nreg = static_cast<uint32_t>((lo >> 60) & 0xFu);
         if (nreg == 0u)
             nreg = 16u;
-        if (!((lo >> 15) & 1u) || !((lo >> 46) & 1u) || ((lo >> 47) & 0x7FFu) != 0x004u || ((lo >> 58) & 3u) != 0u || nloop == 0u ||
+        // PRIM 4 (triangle strips: the game's program) or 3 (triangle lists: STAR's own prisms, shadow_volumes.cpp)
+        const uint32_t prim = static_cast<uint32_t>((lo >> 47) & 0x7FFu);
+        if (!((lo >> 15) & 1u) || !((lo >> 46) & 1u) || (prim != 0x004u && prim != 0x003u) || ((lo >> 58) & 3u) != 0u || nloop == 0u ||
             16u + nloop * nreg * 16u > size)
             return false;
+        const bool list = prim == 0x003u;
         uint32_t vertexReg = batch.vertexReg;
         uint64_t mode = batch.mode;
         size_t added[2] = {batch.tris[0].size(), batch.tris[1].size()};
@@ -132,6 +135,8 @@ namespace
                 }
                 if (queued < 2u)
                     queue[queued++] = record;
+                else if (list)
+                    queued = 0u; // a list starts its next triangle afresh
                 else
                 {
                     queue[0] = queue[1];

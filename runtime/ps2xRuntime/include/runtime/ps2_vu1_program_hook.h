@@ -14,7 +14,9 @@ namespace ps2x::vu1hooks
     // owner = the object label in force (the game layer's VIF MARK numbers, which the interpreter passes on as owner
     // labels; 0 = none). GIF packets the hook appends to `packets` (whole PACKED packets, each one GIF tag with EOP
     // and its data) go to the GS on PATH1 before the program runs. On the thread that runs VIF1, in VIF order.
-    using ProgramStartHook = void (*)(uint32_t startPc, uint32_t top, uint8_t *vuData, uint32_t vuDataSize, uint32_t owner,
+    // Returns true when the hook did the program's whole work itself (STAR 2026-12-16: the shadow volume program,
+    // made natively): the program is then not run.
+    using ProgramStartHook = bool (*)(uint32_t startPc, uint32_t top, uint8_t *vuData, uint32_t vuDataSize, uint32_t owner,
                                       std::vector<uint8_t> &packets);
     void setProgramStartHook(ProgramStartHook hook);
     [[nodiscard]] ProgramStartHook programStartHook();

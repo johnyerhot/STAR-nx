@@ -712,11 +712,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
 
             // STAR 2026-11-25: what a game layer draws before this program (ps2_vu1_program_hook.h): each packet
             // one GIF tag (PACKED, EOP) and its NLOOP x NREG quadwords.
+            bool replaced = false; // the hook did the program's work: it does not run
             if (const ps2x::vu1hooks::ProgramStartHook hook = ps2x::vu1hooks::programStartHook())
             {
                 thread_local std::vector<uint8_t> extra;
                 extra.clear();
-                hook(startPC, runTop, m_vu1Data, PS2_VU1_DATA_SIZE, s_vifOwnerCurrent, extra);
+                replaced = hook(startPC, runTop, m_vu1Data, PS2_VU1_DATA_SIZE, s_vifOwnerCurrent, extra);
                 size_t at = 0;
                 while (at + 16u <= extra.size())
                 {
@@ -734,6 +735,14 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
 
             t_vifBatchNow = t_vifBatchPending; // STAR: the mark holds for this one run
             t_vifBatchPending = 0u;
+            // PS2X_TEST_SKIP_VU1_PROGRAM=<start pc, hex bytes> (tests only): that program never runs; what it would
+            // draw is missing. For measuring what a program costs.
+            static const uint32_t skipPc = [] { const char *v = std::getenv("PS2X_TEST_SKIP_VU1_PROGRAM"); return v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 16)) : 0xFFFFFFFFu; }();
+            if (replaced || startPC == skipPc)
+            {
+                t_vifBatchNow = 0u;
+                continue;
+            }
             if (m_vu1MscalCallback)
                 m_vu1MscalCallback(startPC, runTop, runItop);
             t_vifBatchNow = 0u;
