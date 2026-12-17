@@ -880,6 +880,7 @@ namespace
         uint32_t readyLoops = 0u;
         uint32_t carriedReads = 0u;
         uint32_t unobservedFmacs = 0u;
+        uint32_t directClipCount = 0u;
 
         bool inBlock(uint32_t pc) const
         {
@@ -1450,6 +1451,68 @@ namespace
             return out;
         }
 
+        // (STAR 2026-12-16) A CLIP whose next clip-flag event in the segment is a reader (FCGET/FCAND/FCOR/FCEQ) 4 or
+        // more pairs later: the reader is past the FMAC latency, so the flag it sees is the working value after this
+        // CLIP and every queued record is ready. The CLIP updates only the working value (clipOpDirect) and the reader
+        // empties the queue (drainClip): no record, no fold call. The pairs are straight-line text, each ending with
+        // "++cyc;" (a pair takes one cycle or more). Anything else that may touch the flags (FCSET, generic and
+        // EFU instructions, a combined commit) stops it. VU1_RECOMP_CLIP_DIRECT=0 off.
+        std::string directClips(const std::string &code)
+        {
+            static const bool on = [] { const char *v = std::getenv("VU1_RECOMP_CLIP_DIRECT"); return !(v && *v == '0'); }();
+            if (!on || code.find("clipOp(") == std::string::npos)
+                return code;
+            static const std::string kEnd = "        ++cyc;\n";
+            std::vector<std::string> pairs;
+            size_t at = 0;
+            while (at < code.size())
+            {
+                const size_t end = code.find(kEnd, at);
+                if (end == std::string::npos)
+                {
+                    pairs.push_back(code.substr(at));
+                    break;
+                }
+                pairs.push_back(code.substr(at, end + kEnd.size() - at));
+                at = end + kEnd.size();
+            }
+            const auto has = [](const std::string &text, const char *what) { return text.find(what) != std::string::npos; };
+            const auto barrier = [&](const std::string &text)
+            {
+                return has(text, "queueFcsetAt") || has(text, "generic") || has(text, "efuLower") || has(text, "commitFlags") ||
+                       has(text, "loadFlags") || has(text, "foldClip");
+            };
+            bool changed = false;
+            for (size_t i = 0; i < pairs.size(); ++i)
+            {
+                if (!has(pairs[i], "clipOp(vu, ctx, cyc, ") || has(pairs[i], "commitClip(") || barrier(pairs[i]))
+                    continue;
+                for (size_t j = i + 1; j < pairs.size(); ++j)
+                {
+                    const bool reads = has(pairs[j], "commitClip(vu, ctx, cyc);");
+                    const bool clips = has(pairs[j], "clipOp(");
+                    if (!reads && !clips && !barrier(pairs[j]))
+                        continue;
+                    if (reads && !clips && !barrier(pairs[j]) && j - i >= 4u) // VU1Interpreter::kFmacLatency
+                    {
+                        const size_t c = pairs[i].find("clipOp(vu, ctx, cyc, ");
+                        pairs[i].replace(c, std::strlen("clipOp(vu, ctx, cyc, "), "clipOpDirect(vu, ");
+                        const size_t r = pairs[j].find("commitClip(vu, ctx, cyc);");
+                        pairs[j].replace(r, std::strlen("commitClip(vu, ctx, cyc);"), "drainClip(vu, ctx);");
+                        changed = true;
+                        ++directClipCount;
+                    }
+                    break;
+                }
+            }
+            if (!changed)
+                return code;
+            std::string out;
+            for (const std::string &pair : pairs)
+                out += pair;
+            return out;
+        }
+
         std::string emitSegment(uint32_t start)
         {
             gView = RegView{};
@@ -1478,6 +1541,7 @@ namespace
                     k.lastCollapsed = *k.collapsed.rbegin();
             }
             auto [code, tail] = walkSegment(start, k);
+            code = directClips(code);
             const RegView view = gView;
             gView = RegView{};
             std::string out = segLabel(start * 8u) + ":\n";
@@ -2097,6 +2161,8 @@ namespace
             stats["loop-carried ready reads"] += emitter.carriedReads;
             stats["segment FMACs no reader sees"] += emitter.unobservedFmacs;
             emitter.unobservedFmacs = 0u;
+            stats["segment CLIPs read directly"] += emitter.directClipCount;
+            emitter.directClipCount = 0u;
             std::ostringstream out;
             out << "    uint64_t cyc = ctx.cycle;\n    const uint64_t budget = ctx.budget;\n    const uint8_t *const mem = ctx.mem;\n";
             out << "    uint32_t epc = 0u;\n";

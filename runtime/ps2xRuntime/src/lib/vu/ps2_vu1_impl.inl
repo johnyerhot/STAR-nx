@@ -3819,6 +3819,34 @@ struct VU1InterpreterAccess
         return enabled;
     }
 
+    static VU1_FORCE_INLINE uint32_t clipFlagsOf(__m128 fsRaw, __m128 ftRaw)
+    {
+        const uint32_t wBits = static_cast<uint32_t>(_mm_extract_ps(ftRaw, 3));
+        const int32_t limit = (wBits & 0x7F800000u) != 0u ? static_cast<int32_t>(wBits & 0x7FFFFFFFu) : 0x007FFFFF;
+        const __m128i bits = _mm_castps_si128(fsRaw);
+        const __m128i bounds = _mm_set1_epi32(limit);
+        const uint32_t positive = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(bits, bounds)))) & 7u;
+        const uint32_t negative = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(
+            _mm_xor_si128(bits, _mm_set1_epi32(static_cast<int32_t>(0x80000000u))), bounds)))) & 7u;
+        const uint32_t plus = (positive & 1u) | ((positive & 2u) << 1u) | ((positive & 4u) << 2u);
+        const uint32_t minus = ((negative & 1u) << 1u) | ((negative & 2u) << 2u) | ((negative & 4u) << 3u);
+        return plus | minus;
+    }
+
+    // STAR (vu1_recomp, VU1_RECOMP_CLIP_DIRECT): a CLIP whose result the segment itself reads 4 or more pairs later,
+    // with nothing else touching the clip flag in between. The reader (drainClip) is past the FMAC latency, so every
+    // queued record is ready there and the flag it sees is the working value: no record is queued for it.
+    static VU1_FORCE_INLINE void clipOpDirect(VU1Interpreter &vu, __m128 fsRaw, __m128 ftRaw)
+    {
+        vu.m_workingClip = ((vu.m_workingClip << 6) | (clipFlagsOf(fsRaw, ftRaw) & 0x3Fu)) & 0xFFFFFFu;
+    }
+
+    static VU1_FORCE_INLINE void drainClip(VU1Interpreter &vu, Vu1FastCtx &ctx)
+    {
+        ctx.clipHead = ctx.clipTail;
+        vu.m_state.clip = vu.m_workingClip;
+    }
+
     static VU1_FORCE_INLINE void clipOp(VU1Interpreter &vu, Vu1FastCtx &ctx, uint64_t cycle, __m128 fsRaw, __m128 ftRaw)
     {
         const uint32_t wBits = static_cast<uint32_t>(_mm_extract_ps(ftRaw, 3));
