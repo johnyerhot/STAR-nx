@@ -696,8 +696,10 @@ bool PS2Memory::initialize(size_t ramSize)
     try
     {
         // Allocate main RAM
-        m_rdram = new uint8_t[ramSize];
-        std::memset(m_rdram, 0, ramSize);
+        // STAR: a 16-byte tail past the end, so the generated code's inline RAM accesses need no wrap check
+        // (ps2_runtime_macros.h, PS2_MEM_READ / PS2_MEM_WRITE).
+        m_rdram = new uint8_t[ramSize + 16u];
+        std::memset(m_rdram, 0, ramSize + 16u);
 
         // Allocate scratchpad
         m_scratchpad = new uint8_t[PS2_SCRATCHPAD_SIZE];

@@ -91,6 +91,15 @@ namespace ps2recomp
 
         // Does the statement hand ctx (its GPRs) to code outside this function? The classic GPR macros and the memory
         // accessors only use ctx for themselves, so they do not count.
+        bool pcEveryInstruction()
+        {
+            static const bool all = [] {
+                const char *v = std::getenv("PS2X_CODEGEN_PC");
+                return v && std::string(v) == "all";
+            }();
+            return all;
+        }
+
         bool chunkNeedsSync(const std::string &code)
         {
             static const std::regex ctxArg(R"(([A-Za-z_][A-Za-z_0-9:]*(?:->[A-Za-z_][A-Za-z_0-9]*)?)\s*\(\s*(?:rdram\s*,\s*)?ctx\s*[,)])");
@@ -522,11 +531,13 @@ namespace ps2recomp
 
                     const MemoryAccessHint memoryHint = resolveMemoryAccessHint(inst, constantRegisters);
                     const std::string code = cg.translateInstruction(inst, memoryHint);
-                    // Locals mode stores ctx->pc only where it can be read: statements that call out of the function,
-                    // and the instruction before a branch (the branch's resume-in-delay-slot check compares ctx->pc).
+                    // ctx->pc is stored only where it can be read: statements that call out of the function, and the
+                    // instruction before a branch (the branch's resume-in-delay-slot check compares ctx->pc). Loads and
+                    // stores don't need it: their slow path reads it only to report an address error.
+                    // PS2X_CODEGEN_PC=all stores it before every instruction, as before (STAR).
                     const bool beforeBranch = i + 1 < instructions.size() && instructions[i + 1].hasDelaySlot;
                     std::string text;
-                    if (!locals || beforeBranch || code.find("runtime->") != std::string::npos || chunkNeedsSync(code))
+                    if (pcEveryInstruction() || beforeBranch || code.find("runtime->") != std::string::npos || chunkNeedsSync(code))
                     {
                         text = "    ctx->pc = 0x" + hex(inst.address) + "u;\n";
                     }
