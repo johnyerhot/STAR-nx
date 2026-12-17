@@ -440,3 +440,11 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
   One boot hang (no frame at all) in a run with the raw test skip (any image's 0x33C0); not seen with the hook.
 - Next candidates: the per-vertex loop crosses ~4 segments a pass, each storing/reloading ~16 vf (raw + norm);
   status-flag records like the clip ones.
+- Dec 16 late: segment register carry (vu1_recomp `VU1_RECOMP_SEG_CARRY=1`, OFF by default, default output
+  byte-identical): register locals per block; a segment's memory entry loads its carry set (its registers plus what
+  its jump targets carry, fixpoint), a jump to another segment enters past the loads (`segd_`), refreshing only stale
+  raw copies. 1369 jumps, 12557 loads skipped. Bug room A/B `--turn`, alternating, 3 runs each: 24.84/24.72/24.83
+  vs 24.88/24.91/24.81 = **no gain**; VU thread 75.2% -> 74.0%. The PC samples on segment loads were stall skid, not
+  load cost. Not verified for correctness (never run with PS2X_VU1_VERIFY) -> verify before ever turning it on.
+- Profiler gotcha again: names come from the SD's prof_syms.txt, so for any .nro other than build-switch's the
+  fastBlock names are wrong (cpu% per thread still right).

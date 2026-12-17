@@ -91,6 +91,14 @@ namespace
     //   the stores run where control leaves the loop. VU1_RECOMP_LOOP_READY=0: off.
     const bool gLoopReady = [] { const char *v = std::getenv("VU1_RECOMP_LOOP_READY"); return !(v && *v == '0'); }();
     const bool gAllReady = [] { const char *v = std::getenv("VU1_RECOMP_ALL_READY"); return v && *v == '1'; }();
+    // - gSegCarry (STAR 2026-12-16): registers stay in locals from one segment to the next. The segment locals
+    //   (vrN/vnN/viN) are declared once per block; a segment's jump straight to another segment goes past the
+    //   target's loads (segd_ label, the entry checks still run), reloading only the registers the jumping segment
+    //   does not hold. Memory is still written back at every segment end, so every other way in is unchanged. A
+    //   per-vertex loop of several segments (bug room: 0x9F8-0xBB8, 3-4 segments a pass, each loading ~16 vf raw +
+    //   normalized) no longer reloads them at every piece. OFF by default (VU1_RECOMP_SEG_CARRY=1 on): bug room A/B
+    //   24.80 -> 24.87 fps (3 runs each, noise), VU thread 75.2% -> 74.0% busy; the skipped loads were cheap L1 hits.
+    const bool gSegCarry = [] { const char *v = std::getenv("VU1_RECOMP_SEG_CARRY"); return v && *v == '1'; }();
     constexpr uint64_t kVu0ExactTag = 0x5655304558414354ull; // "VU0EXACT"; same constant in ps2_vu1_core.cpp
     constexpr uint32_t kSegmentJoinLimit = 24u;
     constexpr size_t kPartBytes = 400u * 1024u;
@@ -881,6 +889,19 @@ namespace
         uint32_t carriedReads = 0u;
         uint32_t unobservedFmacs = 0u;
         uint32_t directClipCount = 0u;
+        // gSegCarry: what each emitted segment holds in its locals at its end
+        struct SegInfo
+        {
+            bool carries = false;          // its locals agree with memory at its end (no generic/memory-side writes)
+            std::set<uint32_t> vfUsed;     // vf (32 = ACC) in locals
+            std::set<uint32_t> viUsed;
+            std::set<uint32_t> vrStore;    // vr stale at the end: raw value in memory (reload)
+            std::set<uint32_t> vrClean;    // vr stale at the end: raw value = vn
+        };
+        std::map<uint32_t, SegInfo> segInfo;
+        uint32_t carriedEdges = 0u;
+        uint32_t carriedLoadsSkipped = 0u;
+        uint32_t carriedLoadsKept = 0u;
 
         bool inBlock(uint32_t pc) const
         {
@@ -1558,6 +1579,21 @@ namespace
             }
             if (k.fdivChecked)
                 checks += "        if (vu.m_fdiv.valid && vu.m_fdiv.readyCycle > cyc + " + num(k.fdivK) + "u)" + fallback;
+            const auto memRaw = [](uint32_t reg) { return reg == 32u ? std::string("vu.m_state.acc") : vf(reg); };
+            if (gSegCarry)
+            {
+                // loads first (into the block's locals), then the direct entry, then the checks
+                SegInfo &info = segInfo[start];
+                info.vfUsed = view.vfUsed;
+                info.viUsed = view.viUsed;
+                info.vrStore = view.vfRawStored;
+                info.vrClean = view.vfClean;
+                info.carries = code.find("generic") == std::string::npos && code.find("syncAllNorm") == std::string::npos &&
+                               code.find("vu.m_state.vi[") == std::string::npos && code.find("writeVf") == std::string::npos &&
+                               code.find("nv(ctx") == std::string::npos;
+                out += "/*LOADS*/";
+                out += "segd_" + hexPcId(start) + ":\n";
+            }
             out += checks;
             out += "    {\n        uint64_t ";
             for (uint32_t i = 0; i < k.pos; ++i)
@@ -1565,11 +1601,10 @@ namespace
             out += ";\n";
             if (!k.collapsed.empty())
                 out += "        __m128 fAccZ = _mm_setzero_ps(), fAccS = _mm_setzero_ps(); uint32_t fAccScalar = 0u;\n";
-            const auto memRaw = [](uint32_t reg) { return reg == 32u ? std::string("vu.m_state.acc") : vf(reg); };
-            for (const uint32_t reg : view.vfUsed)
+            for (const uint32_t reg : gSegCarry ? std::set<uint32_t>{} : view.vfUsed)
                 out += "        __m128 vr" + num(reg) + " = _mm_loadu_ps(" + memRaw(reg) + "); __m128 vn" + num(reg) + " = _mm_load_ps(ctx.norm[" +
                        num(reg) + "]);\n";
-            for (const uint32_t reg : view.viUsed)
+            for (const uint32_t reg : gSegCarry ? std::set<uint32_t>{} : view.viUsed)
                 out += "        int32_t vi" + num(reg) + " = vu.m_state.vi[" + num(reg) + "];\n";
             // Self loop (the segment branches back to its own start, e.g. a vertex loop): after the usual write-back
             // memory and locals agree, so instead of re-entering at the segment label and reloading every cached
@@ -1734,9 +1769,112 @@ namespace
                 out += writeBack;
             if (!loopReady)
                 out += readyStores(k);
+            if (gSegCarry)
+                out += "/*TAIL" + hexPcId(start) + "*/";
             out += loopTail;
             out += "    }\n";
             return out;
+        }
+
+        // gSegCarry: each segment's memory entry loads its carry set: the registers it uses and every register a
+        // segment it jumps to carries (a fixpoint, through segments whose locals agree with memory at their end). A
+        // jump (after the segment's /*TAILxxxx*/ marker) from such a segment to another then goes to the target's
+        // direct entry with no loads; only raw values the segment left stale in vr are refreshed.
+        std::string carryJumps(const std::string &text)
+        {
+            struct Chunk
+            {
+                uint32_t start = 0u;
+                std::string head, tail; // around the /*TAIL*/ marker
+                std::set<uint32_t> succ;
+            };
+            std::vector<Chunk> chunks;
+            for (size_t at = 0u; at < text.size();)
+            {
+                size_t next = text.find("\nseg_", at);
+                next = next == std::string::npos ? text.size() : next + 1u;
+                const std::string piece = text.substr(at, next - at);
+                Chunk chunk;
+                chunk.start = static_cast<uint32_t>(std::stoul(piece.substr(4u, 4u), nullptr, 16)) / 8u;
+                const size_t mark = piece.find("/*TAIL");
+                chunk.head = piece.substr(0u, mark);
+                chunk.tail = piece.substr(mark + 12u);
+                for (size_t found = 0u; (found = chunk.tail.find("goto seg_", found)) != std::string::npos; found += 9u)
+                    chunk.succ.insert(static_cast<uint32_t>(std::stoul(chunk.tail.substr(found + 9u, 4u), nullptr, 16)) / 8u);
+                chunks.push_back(std::move(chunk));
+                at = next;
+            }
+            std::map<uint32_t, std::set<uint32_t>> vfCarry, viCarry;
+            for (const Chunk &chunk : chunks)
+            {
+                vfCarry[chunk.start] = segInfo[chunk.start].vfUsed;
+                viCarry[chunk.start] = segInfo[chunk.start].viUsed;
+            }
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                for (const Chunk &chunk : chunks)
+                {
+                    if (!segInfo[chunk.start].carries)
+                        continue;
+                    for (const uint32_t to : chunk.succ)
+                    {
+                        if (!vfCarry.count(to))
+                            continue;
+                        for (const uint32_t reg : vfCarry[to])
+                            changed |= vfCarry[chunk.start].insert(reg).second;
+                        for (const uint32_t reg : viCarry[to])
+                            changed |= viCarry[chunk.start].insert(reg).second;
+                    }
+                }
+            }
+            std::string result;
+            for (Chunk &chunk : chunks)
+            {
+                const SegInfo &src = segInfo[chunk.start];
+                std::string loads;
+                for (const uint32_t reg : vfCarry[chunk.start])
+                {
+                    const std::string mem = reg == 32u ? std::string("vu.m_state.acc") : vf(reg);
+                    loads += "        vr" + num(reg) + " = _mm_loadu_ps(" + mem + "); vn" + num(reg) + " = _mm_load_ps(ctx.norm[" + num(reg) + "]);\n";
+                }
+                for (const uint32_t reg : viCarry[chunk.start])
+                    loads += "        vi" + num(reg) + " = vu.m_state.vi[" + num(reg) + "];\n";
+                carriedLoadsKept += static_cast<uint32_t>(vfCarry[chunk.start].size() - src.vfUsed.size());
+                const size_t slot = chunk.head.find("/*LOADS*/");
+                chunk.head.replace(slot, 9u, loads);
+                std::string tail;
+                size_t t = 0u;
+                for (size_t found; (found = chunk.tail.find("goto seg_", t)) != std::string::npos;)
+                {
+                    tail += chunk.tail.substr(t, found - t);
+                    const size_t semi = chunk.tail.find(';', found);
+                    const uint32_t to = static_cast<uint32_t>(std::stoul(chunk.tail.substr(found + 9u, 4u), nullptr, 16)) / 8u;
+                    t = semi + 1u;
+                    if (!src.carries || !vfCarry.count(to))
+                    {
+                        tail += chunk.tail.substr(found, semi + 1u - found);
+                        continue;
+                    }
+                    std::string edge = "{";
+                    for (const uint32_t reg : vfCarry[to])
+                    {
+                        if (!src.vfUsed.count(reg))
+                            continue;
+                        const std::string mem = reg == 32u ? std::string("vu.m_state.acc") : vf(reg);
+                        if (src.vrStore.count(reg))
+                            edge += " vr" + num(reg) + " = _mm_loadu_ps(" + mem + ");";
+                        else if (src.vrClean.count(reg))
+                            edge += " vr" + num(reg) + " = vn" + num(reg) + ";";
+                    }
+                    carriedLoadsSkipped += static_cast<uint32_t>(vfCarry[to].size());
+                    tail += edge + " goto segd_" + hexPcId(to) + "; }";
+                    ++carriedEdges;
+                }
+                tail += chunk.tail.substr(t);
+                result += chunk.head + tail;
+            }
+            return result;
         }
 
         std::string emitPair(uint32_t index)
@@ -2152,8 +2290,30 @@ namespace
             emitter.keptLoops = 0u;
             emitter.readyLoops = 0u;
             emitter.carriedReads = 0u;
+            emitter.segInfo.clear();
+            std::string segText;
             for (const uint32_t segment : emitter.segs)
-                body += emitter.emitSegment(segment);
+                segText += emitter.emitSegment(segment);
+            std::string carryDecls;
+            if (gSegCarry)
+            {
+                segText = emitter.carryJumps(segText);
+                std::set<uint32_t> vfAll, viAll;
+                for (const auto &[segment, info] : emitter.segInfo)
+                {
+                    vfAll.insert(info.vfUsed.begin(), info.vfUsed.end());
+                    viAll.insert(info.viUsed.begin(), info.viUsed.end());
+                }
+                for (const uint32_t reg : vfAll)
+                    carryDecls += "    __m128 vr" + num(reg) + " = _mm_setzero_ps(), vn" + num(reg) + " = _mm_setzero_ps();\n";
+                for (const uint32_t reg : viAll)
+                    carryDecls += "    int32_t vi" + num(reg) + " = 0;\n";
+                stats["segment jumps keeping registers"] += emitter.carriedEdges;
+                stats["segment register loads skipped on jumps"] += emitter.carriedLoadsSkipped;
+                stats["extra register loads at segment entries"] += emitter.carriedLoadsKept;
+                emitter.carriedEdges = emitter.carriedLoadsSkipped = emitter.carriedLoadsKept = 0u;
+            }
+            body += segText;
             stats["known segments"] += static_cast<uint32_t>(emitter.segs.size());
             stats["self-looping segments"] += emitter.selfLoops;
             stats["self loops keeping registers"] += emitter.keptLoops;
@@ -2171,6 +2331,7 @@ namespace
             if (emitter.usesJt)
                 out << "    uint32_t jt = 0u;\n";
             out << "    (void)mem;\n";
+            out << carryDecls;
             out << "    switch (vu.m_state.pc)\n    {\n";
             for (uint32_t index = start; index < end; ++index)
                 out << "    case " << hx(index * 8u) << ": goto " << (emitter.segs.count(index) ? segLabel(index * 8u) : label(index * 8u)) << ";\n";
