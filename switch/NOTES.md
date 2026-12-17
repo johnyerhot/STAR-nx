@@ -430,5 +430,13 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
   0xEC8 12.8%, shadow volumes (image 39813c50, entry 33c0) 9.3% + STAR's programStart 4%, 0x0 8.5%, 0x1B80 7%.
 - Direct clips (2471366, VU1_RECOMP_CLIP_DIRECT=0 off): 23.73 / 24.67 / 24.55 fps. Verifier (PS2X_VU1_VERIFY=obs)
   12015 vs 12017 mismatches before: unchanged (the fast FMACs' rounding).
+- Shadow volumes natively (f71bd47, STAR_VOLUME_NATIVE=0 off): every prism made in shadow_volumes.cpp and the
+  game's program 0x33C0 not run (the program-start hook returns true). Skipping the program outright (test
+  PS2X_TEST_SKIP_VU1_PROGRAM=33c0, shadows missing) gave 26.87 = the ceiling. The old all-native test mode was
+  18 fps: the GS thread hit 96% because the volume batcher took only strips (PRIM 4); it now merges lists too.
+  Then a fast path for uncut prisms (6 projections, not ~18), 64-byte triangle writes, no 64-matrix zero-fill:
+  **25.03 / 25.4 fps** (from ~24.3). Needs a visual check (the program's register state after a run is no longer
+  left behind: vf3-9, vf24-31, ACC, vi1-6, vi10, vi15; no other program is known to read them).
+  One boot hang (no frame at all) in a run with the raw test skip (any image's 0x33C0); not seen with the hook.
 - Next candidates: the per-vertex loop crosses ~4 segments a pass, each storing/reloading ~16 vf (raw + norm);
-  status-flag records like the clip ones; shadow volume program natively.
+  status-flag records like the clip ones.
