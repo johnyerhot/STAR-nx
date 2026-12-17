@@ -435,7 +435,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
   PS2X_TEST_SKIP_VU1_PROGRAM=33c0, shadows missing) gave 26.87 = the ceiling. The old all-native test mode was
   18 fps: the GS thread hit 96% because the volume batcher took only strips (PRIM 4); it now merges lists too.
   Then a fast path for uncut prisms (6 projections, not ~18), 64-byte triangle writes, no 64-matrix zero-fill:
-  **25.03 / 25.4 fps** (from ~24.3). Needs a visual check (the program's register state after a run is no longer
+  **25.03 / 25.4 fps** (from ~24.3). User play check Dec 16: no issues, "much more performant". Was a visual check (the program's register state after a run is no longer
   left behind: vf3-9, vf24-31, ACC, vi1-6, vi10, vi15; no other program is known to read them).
   One boot hang (no frame at all) in a run with the raw test skip (any image's 0x33C0); not seen with the hook.
 - Next candidates: the per-vertex loop crosses ~4 segments a pass, each storing/reloading ~16 vf (raw + norm);
