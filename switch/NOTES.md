@@ -6,7 +6,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 
 - **NEW BENCH STATE 2026-12-14 ~15:40 (combat):** an enemy in front, gun out; the old state ended in a movie. Bench with
   `--back` (the left stick half back the whole time; standing still, the enemy kills the player ~54 s in and the
-  game-over screen spoils the figure). Baseline, build 7f06f7d + `--back`: **26.43 / 26.57 / 26.73 fps** (avg 26.58),
+  game-over screen spoils the figure). Baseline, build ad58e8f + `--back`: **26.43 / 26.57 / 26.73 fps** (avg 26.58),
   EE 94-97% for the first ~15 s, then 86-88% (sessions 20261214-154236/154420/154601). Handheld, CPU/GPU/memory
   1020/384/1331 MHz (the user's baseline from here on). Combat is much heavier than the old state (29.67): compare only runs on this state from here on.
 - SPU2 on the combat state (Dec 14): PS2X_AUDIO_OFF=1 29.45 fps (ceiling), PS2X_SPU2_REVERB=0 27.4. Of the 48 voices
@@ -56,7 +56,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   Kept-register rule relaxed (VU1_RECOMP_KEEP_STORED=0 off): a memory read of a written register is fine when the
   straight-line body stores the whole register there first (here the move at 0xF50, then the blend at 0xF90). Self
   loops keeping registers 31 -> 34, the boat loop among them: **24.92 fps**.
-- Boat save re-taken (Dec 14 ~20:40; the old one was lost): baseline with b487810 (both recompiler changes) **24.48
+- Boat save re-taken (Dec 14 ~20:40; the old one was lost): baseline with 0134b6d (both recompiler changes) **24.48
   fps**, no movement; slow from the load to ~t=70 s. VU thread 74% busy, game thread waits 53% in asyncvif::sync;
   block 0x99DDE20EF2124EE1 (vu1_part_0002.cpp, the same vertex program) 33% of the VU thread. Not comparable with the old boat numbers.
   execLower was 12% of the VU thread, nearly all the loop's ESADD going through the interpreter's decode. vu1_recomp
@@ -88,11 +88,11 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   hitches. Default build: 29.77. Those hitches: a few 2 s windows with vblanks 30-48 ms late (spikes, not steady
   overruns). Tried: clamp raised to 50 and 25 ms catch-up: 29.63, no gain (reverted; the spikes are past 25 too).
   Next: what the spike frames are (PS2X_VBLANK_WAIT_LOG=1, or a trace started at ~20 s), and VU1 job headroom.
-- **Tunnel save (Dec 15): walls/floor missing at the screen's sides — fixed (e1a7337).** Not widescreen, not the
-  fast FMACs: the ARM64 `signBitsRev` (1179d74, Dec 13) dropped the MAC zero/sign bits of x, y and z in all
+- **Tunnel save (Dec 15): walls/floor missing at the screen's sides — fixed (ec78e55).** Not widescreen, not the
+  fast FMACs: the ARM64 `signBitsRev` (ee5f3fd, Dec 13) dropped the MAC zero/sign bits of x, y and z in all
   compiled FMACs. In the drawing program (image 39813c50, entry 04b0) SUB.x vf31, vf31, vf1 (1.0 - 1.0) at 0x1138
   then gave no zero flag to FSAND at 0x1158, and the branch at 0x1168 skipped the triangles. Found with the new
-  verifier tools (1e35c1f): `--env PS2X_VU1_VERIFY=obs --env PS2X_VU1_VERIFY_BISECT=<entry> --env
+  verifier tools (e558600): `--env PS2X_VU1_VERIFY=obs --env PS2X_VU1_VERIFY_BISECT=<entry> --env
   PS2X_VU1_VERIFY_STEP=1` (bisect over interpreted pair ranges, then a pair-by-pair lockstep against the interpreter
   that prints the first real divergence and the pending flag records); PS2X_VU1_INTERP_PCS=<entries> interprets
   whole programs for a visual check. Tunnel walk (`--walk`, handheld): 29.97 fps; user confirmed: no missing walls. Any other x/y/z flag reader
@@ -100,10 +100,10 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   the same bug.
 - **Memory card (Dec 15).** "No memory card" at boot and at save stations: the card path was made "absolute" by
   putting the working folder in front of sdmc:/... (sdmc:/switch/STAR/sdmc:/switch/STAR/memcards), so the card was never
-  created (9dc6f6f; device paths kept as they are, as on the Vita). Saving then took ~1 min: every 128-byte write was
-  flushed to the SD card on its own -> card image in memory, written behind in one pass (aa1aeaf; ~10 ms per save
+  created (2bffb2b; device paths kept as they are, as on the Vita). Saving then took ~1 min: every 128-byte write was
+  flushed to the SD card on its own -> card image in memory, written behind in one pass (28ebf35; ~10 ms per save
   now). Then ~20 s: the EE's time ran at ~28% while libmc's sceMcSync polled SifCheckStatRpc -> RPC busy-poll skip
-  (28c78a5, PS2X_RPC_SPIN_SKIP=0 off): full emulated speed, ~10-12 s a save (the game's own pace; a faster-than-real
+  (c6927e7, PS2X_RPC_SPIN_SKIP=0 off): full emulated speed, ~10-12 s a save (the game's own pace; a faster-than-real
   card would be the next step).
 - Bench save state changed 2026-12-13 ~14:50 (new quick save); compare only runs after that. fps below is flips per
   second over the measured window of the netlog (same as bench.py's figure when it prints one).
@@ -114,7 +114,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   29.0k samples, the EE waits 45% of its idle time in `asyncvif::sync` (for VU1). EE 10.3k, IOP 12.1k, GS 9.3k,
   GIF 2.4k. Three VU1 programs (fastBlock hashes 10711634961815289137, 11262513254852790305, 279811100552489364)
   are 57% of VU1. Log: netlogs/session-20261213-100632.log.
-- After 228f7b7 (sticky status bits only where read): **25.7 fps at 1020 MHz**, VU1 −17% per frame. New VU profile
+- After 35d9d88 (sticky status bits only where read): **25.7 fps at 1020 MHz**, VU1 −17% per frame. New VU profile
   (session-20261213-101427.log): MADD saturation check in fmacFastImpl ~14% (likely FMAC latency skid), memcpy 6%,
   qaddr 5%, readScene 5%, normalizeResult 3%, ready/stall bookkeeping (rmax, setReady4) ~5%.
 - Busy samples per thread in a 60 s bench (~29,300 samples each = one full core):
@@ -129,7 +129,7 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 
   About 1.3 of the 3 cores in total. At 1785 MHz the limit is no longer total CPU but which thread holds up a frame.
 
-- Handheld clocks (1020 / 384 / 1331 MHz), f4fb42f: **29.25, 29.05, 29.24 fps** (docked 1020 / 768 / 1600: 29.67).
+- Handheld clocks (1020 / 384 / 1331 MHz), b8c180b: **29.25, 29.05, 29.24 fps** (docked 1020 / 768 / 1600: 29.67).
   Thread load as docked (GS 40%, VU 46%, EE 43%); the vblanks come up to ~13 ms late, past the 10 ms catch-up
   (session-20261213-174933.log).
 
@@ -142,14 +142,14 @@ Where the port stands, how to measure it and what is left. Build and run steps a
   30 fps needs ~15% less game-thread work. Its profile is flat: guest code ~55% (libvu0 sceVu0RotMatrixY/Z, MulMatrix,
   ecossin, ApplyMatrix ~8% together), callGuestFunction ~4-7% (its function-table load misses; TLS read of the jump
   serial), checkpoints ~5%, VIF1 chain gather memmove ~3%.
-  libvu0 native (c93ef0f, star/native_vu0.cpp; STAR_NATIVE_VU0=0 off): sceVu0RotMatrixX/Y/Z, _sceVu0ecossin,
+  libvu0 native (0a54494, star/native_vu0.cpp; STAR_NATIVE_VU0=0 off): sceVu0RotMatrixX/Y/Z, _sceVu0ecossin,
   MulMatrix, ApplyMatrix with the same ops, overflow paths, registers and checkpoints; STAR_NATIVE_VU0_CHECK=1 compared
   ~6M calls (whole R5900Context + output memory), 0 differ. Heavy room 25.47/25.83/25.67/25.55 (avg 25.63) ->
   25.9/26.0/26.05/26.38 (avg 26.08). Calls/s in the room: ecossin ~26k, RotY/Z ~12k each, ApplyMatrix ~18k.
   Tried, worse (reverted): g_guestJumpSerial as a relaxed global instead of thread_local (removes the
   __aarch64_read_tp call per guest call, but 25.55/25.53/25.63; perhaps a shared cache line).
 
-  **Input lag (2026-12-16, afd8873, 52b2472).** Heavy room, right stick turns (bench `--lag`: 2 s still, 1 s right,
+  **Input lag (2026-12-16, 236ee52, 9f33a37).** Heavy room, right stick turns (bench `--lag`: 2 s still, 1 s right,
   2 s still, 1 s left; `--lag-right` / `--lag-left` one way only; the view swings onto walls then, so use `--lag`).
   Measure: `STAR_LAG_TRACE=1` prints on the steady clock: T = the walk hook (pad x, yaw), V = the camera a 3D job
   draws with (frame_double prepare), K/S/E = VIF job hand-over/start/end, J = a 3D job ran (its frame number),
@@ -210,22 +210,22 @@ Where the port stands, how to measure it and what is left. Build and run steps a
 
 | Change | Commit | Effect |
 |---|---|---|
-| INTC_STAT spin skip (guest vblank poll) | d3af4d2 | EE no longer spins ~70% |
-| PCSX2 Vulkan GS on NVK; no VK memory budget; no Mesa shader disk cache | b01e628, 2041c58, cd17920 | picture |
-| No full renormalization after generic EFU ops | c776cd8 | ~2% of VU1 |
-| NEON sign tests in the FMAC path (`signAnyIn`, `signAllIn`, `signBitsRev`, `blendFull`) | 15baa8c | 23 → 26 fps |
-| Fast FMACs in flag-live segments (`VU1_RECOMP_LIVE_FASTV`, default on) | ebb35fb | → 28.4 fps |
-| Fast record FMACs (`fmacFastF`, `fmacFastR`); heap skips memory a previous run left | 09cc9bc | → 29.1 fps; fixes the random crashes |
-| IOP loop and SPU2 voice stepping cheaper; SPU2 inlining | 189679c, 8d31d82 | IOP −26% |
-| VU1 self loops keep registers across passes (`VU1_RECOMP_LOOP_REGS`, default on) | d12050c | VU1 −5.5% → 29.5 fps |
-| EE checkpoints reuse their event deque | c111e5d | small |
-| Sticky status only for images that read bits 6-11 (FSAND 0x001 does not) | 228f7b7 | stock 23.3 → 25.7 fps |
-| MADD saturation check with `signAnyIn` instead of movemask | 5cb4b42 | stock 25.7 → 26.4 fps |
-| No saturation check before a MADD's sum on ARM64 (select on the product after it) | 72ecff8 | stock 26.4 → 27.3 fps |
-| No frame_double scene walk while smooth motion is off (~8% of the VU thread) | 0dd46cf | stock 27.3 → 27.8 fps |
-| EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | 163bd10 | stock 27.8 → 28.2 fps (28.2, 28.2, 27.9 in three runs) |
-| Self loops skip the loop-top ready reads and the end-of-pass ready stores on the back edge (`VU1_RECOMP_LOOP_READY`, default on; 22 of 31 kept loops) | 6b616b0 | stock 28.41 → 28.69 fps (3 runs each, new save state); VU busy −2.4% |
-| Late vblanks catch up 10 ms instead of 2 (`PS2X_MTVU_CATCHUP_MS`, Switch default 10) | 873f175 | stock 28.67 → 29.67 fps (6 ms: 29.50). Found with the MTVU trace: one field in ~6 has a ~19 ms VU1 job, its vblank ~5 ms late, 3 ms lost for good at 2 ms |
+| INTC_STAT spin skip (guest vblank poll) | 6fc5cc8 | EE no longer spins ~70% |
+| PCSX2 Vulkan GS on NVK; no VK memory budget; no Mesa shader disk cache | 1acb1f5, dd20d65, 619abae | picture |
+| No full renormalization after generic EFU ops | 2a21148 | ~2% of VU1 |
+| NEON sign tests in the FMAC path (`signAnyIn`, `signAllIn`, `signBitsRev`, `blendFull`) | ee5f3fd | 23 → 26 fps |
+| Fast FMACs in flag-live segments (`VU1_RECOMP_LIVE_FASTV`, default on) | 13cbccc | → 28.4 fps |
+| Fast record FMACs (`fmacFastF`, `fmacFastR`); heap skips memory a previous run left | 1cb2ed9 | → 29.1 fps; fixes the random crashes |
+| IOP loop and SPU2 voice stepping cheaper; SPU2 inlining | 157064b, 3527535 | IOP −26% |
+| VU1 self loops keep registers across passes (`VU1_RECOMP_LOOP_REGS`, default on) | b459f52 | VU1 −5.5% → 29.5 fps |
+| EE checkpoints reuse their event deque | a83e900 | small |
+| Sticky status only for images that read bits 6-11 (FSAND 0x001 does not) | 35d9d88 | stock 23.3 → 25.7 fps |
+| MADD saturation check with `signAnyIn` instead of movemask | aea7d4e | stock 25.7 → 26.4 fps |
+| No saturation check before a MADD's sum on ARM64 (select on the product after it) | 1ce3bc9 | stock 26.4 → 27.3 fps |
+| No frame_double scene walk while smooth motion is off (~8% of the VU thread) | f9cf15f | stock 27.3 → 27.8 fps |
+| EFU ops via efuLower (no genericLower syncing); no pipeline clears in resetScheduler | f37971d | stock 27.8 → 28.2 fps (28.2, 28.2, 27.9 in three runs) |
+| Self loops skip the loop-top ready reads and the end-of-pass ready stores on the back edge (`VU1_RECOMP_LOOP_READY`, default on; 22 of 31 kept loops) | 2302325 | stock 28.41 → 28.69 fps (3 runs each, new save state); VU busy −2.4% |
+| Late vblanks catch up 10 ms instead of 2 (`PS2X_MTVU_CATCHUP_MS`, Switch default 10) | 6a875cf | stock 28.67 → 29.67 fps (6 ms: 29.50). Found with the MTVU trace: one field in ~6 has a ~19 ms VU1 job, its vblank ~5 ms late, 3 ms lost for good at 2 ms |
 | Fresh pad at the usual pad read (`STAR_FRESH_PAD`, default on with late input): heavy scenes never pass the late-read gate, so the pad still came from PADMAN's last poll; now the IOP is settled (`ps2x::pad::settleIop`: its batch stopped and its DMA done, backlog not run) and the pad as it is now goes in libpad's buffer | (this) | heavy room (`turn.state`) left turns 183/187 → 137–180 ms input to picture; full catch-up there cost 3 fps, settle ~0 |
 
 **Accuracy trade to watch:** the fast FMACs drop sticky O/U flags and the MADD tiny-cancel case. If graphics glitch,
@@ -233,9 +233,9 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 
 ## Tried, no gain
 
-- Dec 13, after 163bd10 (28.2 in one run): flush to zero (FPCR.FZ) for VU runs + divOp without normalizeResult: 27.3,
+- Dec 13, after f37971d (28.2 in one run): flush to zero (FPCR.FZ) for VU runs + divOp without normalizeResult: 27.3,
   VU work per frame up 7% (FZ changes what the VU code does; not kept, and the fast FMACs' comment assuming FTZ is not
-  true on the Switch's VU thread). divOp with a branch-free normalization alone: 27.6. Same-build noise (163bd10:
+  true on the Switch's VU thread). divOp with a branch-free normalization alone: 27.6. Same-build noise (f37971d:
   28.2, 28.2, 27.9) is about +-0.3 fps: a change under ~0.5 fps needs two runs or more. bench.py sometimes prints no summary (the "measuring end" marker lands inside a
   vblank-stats line); the flips rate can be taken from those lines.
 - Dec 13, libraries and toolchain checked: GCC 15.2, newlib's memcpy is ARM's optimized-routines one, sse2neon 1.8.0
@@ -246,7 +246,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
   TLS reads (`-mtp=soft` is libnx's: each thread_local read is a call to __aarch64_read_tp, ~1.4% of the VU thread)
   come from per-run code, no single hot spot.
 - MADD saturation check: a fused multiply-add in saturated lanes (lengthens the accumulator chain) and a select built
-  from the product's sign bit gave nothing; the select on the product itself (72ecff8) did.
+  from the product's sign bit gave nothing; the select on the product itself (1ce3bc9) did.
 - Core placement `STAR_CORES=GameThread=0,GIFThread=0,VUThread=1,GSThread=2,IOPThread=2` (stock): 26.4 → 23.9 fps,
   GIF busy doubled. The default placement stays.
 - `-O3` on VU1 code; a shorter IOP idle spin; `PS2X_MTVU_VBLANK_WAIT=0`.
@@ -308,7 +308,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    30% of the VU thread; inside it divOp (1/w) ~14%, stq/xgkickSync. The remaining per-instruction costs are each
    likely under the +-0.3 fps noise. Ready tracking on self-loop back edges is done (+0.3 fps, not the ~10% the
    profile suggested: those loads hit cache).
-   VU thread PC profile after 6b616b0 (session-20261213-150921.log, 28.71 fps): stq ~11% (real VU memory stores and
+   VU thread PC profile after 2302325 (session-20261213-150921.log, 28.71 fps): stq ~11% (real VU memory stores and
    partial-dest read-modify-writes), memcpy 8% (5% is the PATH1 packet copied a second time: VU memory ->
    m_xgkick.packet in xgkickAdvance, then the whole packet -> the GIF chunk in asyncvif::submitGif; chunks are already
    recycled, so it is the copy itself), divOp 6% (the fdiv's first consumer, normalizeResult, takes the samples),
@@ -316,7 +316,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    fewer on the VU thread; the PATH1 filter's in-place edit and before/extra packets need care).
 2. VU1: stall checks at loop tops; register keeping for segments that are not self loops.
 3. EE: scratchpad DMA memmove (real work); `m_ioRegisters` is an unordered_map in a protected header (full rebuild).
-6. **Intro videos: solved 2026-12-14 (a9551d7, default on the Switch).** sceMpegGetPicture is replaced by libmpeg2
+6. **Intro videos: solved 2026-12-14 (c7f690f, default on the Switch).** sceMpegGetPicture is replaced by libmpeg2
    0.5.1 (thirdparty/libmpeg2, src/star/native_mpeg.cpp; output identical to the game's decoder on a PC). Opening
    movie from boot: 60 fields/s (was 16.2), EE ~53-65% busy, smooth picture and good audio (user), all 2265 pictures,
    the change to the title screen fine (session-20261214-083759.log). Needs the rotation spin skip: without it 12 fields/s
@@ -332,7 +332,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    (bit_peek 6.1%, idct_8x8 5.7%, decode_macroblock ~5%, csc_pixel 3%, emit_rgb 1%), the rest the SDK's MPEG code
    (_doMC, _sysbitFlush). Reading: the MPEG library polls IPU/DMA status while it waits, each poll a guest call +
    checkpoints + hash lookup that moves emulated time a little: emulated time crawls. Plan: (1) a spin skip for those
-   polls (as the INTC_STAT one, d3af4d2): first a run logging which register is polled; (2) fixed-point IDCT, cheaper
+   polls (as the INTC_STAT one, 6fc5cc8): first a run logging which register is polled; (2) fixed-point IDCT, cheaper
    bit reader, NEON CSC; (3) m_ioRegisters (full rebuild).
    Dec 13 later: not register polling (PS2X_IO_READ_HIST printed nothing: < ~80k I/O reads/s). PS2X_SCHED_STATS=1:
    ~300k scheduler-loop calls/s, emulated EE ~30M cycles/s (10%). Cause of the calls: the SDK's MPEG bit reader
@@ -356,7 +356,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
    walk bench was not rerun (the SD quick state is in the video); the fix only changes runs with no EE timer interrupt.
    Dec 13 night: PS2X_IPU_STATS=1. ~6-8 pictures/s decoded (CSC 6-8/s), 30 needed; FDEC 50-77k/s, nearly all FDEC 8
    returning 0: _nextStartCode (0x106a78) skipping the movies' zero stuffing (PROLOGUE.PSS: 6 Mbit/s CBR, 14 of 52 MB of
-   video is zero runs, ~6.7 KB a picture; the zeros are in the file, not a DMA bug). 47e1ecc: the IPU skips them in one
+   video is zero runs, ~6.7 KB a picture; the zeros are in the file, not a DMA bug). 75d1d34: the IPU skips them in one
    go (star/game_fixes.cpp nextStartCodeHook): FDEC 8 ~0, but only 13-14 -> 15-16 fields / 2 s. Profile still flat
    (IPU decode ~17%, scheduler loop ~15%, guest MPEG/demux code, callGuestFunction). Seen on the Switch: audio plays
    (skipping), the picture stays on the first frame (or black) with and without today's changes. Next: STAR_TRACE_MOVIE=1
@@ -411,7 +411,7 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 4. Not CPU: Switch controls for the hotkeys (F2 menu). (The .iso is on the SD card since Dec 13.)
 5. The user declined trying the 4th core (forwarder / core 3) for now.
 
-## Dec 16: codegen, inline RAM accesses + fewer pc stores (686fc5e, local)
+## Dec 16: codegen, inline RAM accesses + fewer pc stores (96237c5, local)
 - READ/WRITE macros: RAM (< 0x10000000) inline + likely; the rest in cold helpers. GCC had put the RAM path out of line.
 - Recompiler stores ctx->pc only before calls/branches (PS2X_CODEGEN_PC=all = old). Regenerate generated/ after recompiler changes.
 - Hallway walk 17.9 -> 21.27/21.55 fps; heavy room turn 30.2 (capped). FUN_0016d380 6715 -> ~2700 insns.
@@ -420,17 +420,17 @@ regenerate with `VU1_RECOMP_LIVE_FASTV=0`.
 ## Dec 16 evening: bug room (bugroom-20261216.state, `--turn`)
 - User's save: room with several moving bug enemies, objects on the ground, shadows. Saved as
   ~/projects/STAR-switch-pull/bugroom-20261216.state (now the SD's quick.state).
-- Pre-codegen build (STAR-classic-baseline.nro) 18.65 fps; after 686fc5e 22.05 / 22.15.
+- Pre-codegen build (STAR-classic-baseline.nro) 18.65 fps; after 96237c5 22.05 / 22.15.
 - VU1-bound: one big VU1 job per frame, ~40 ms of VU thread CPU (not preemption: kernel CPU time = samples);
   frame ~46 ms = kick 3.5 ms after the flip + 40 ms job + ~2.4 ms to the vblank. Game thread ~26 ms a frame.
   For 30 fps the job must get to ~27 ms. Trace: `--env PS2X_MTVU_TRACE=30 --env PS2X_MTVU_TRACE_SECONDS=20`
-  (17f50f6), then `bench.py --get STAR/mtvu_trace.txt:<file>`.
+  (b5a3a65), then `bench.py --get STAR/mtvu_trace.txt:<file>`.
 - In generated VU1 code: FMACs 22%, VU memory 19%, DIV/SQRT 14%, clip queue 10%, segment entry loads ~10%,
   exit stores ~4%, ready/stall + entry checks ~6%. Hot programs: 0x800 vertex program 19% of the VU thread,
   0xEC8 12.8%, shadow volumes (image 39813c50, entry 33c0) 9.3% + STAR's programStart 4%, 0x0 8.5%, 0x1B80 7%.
-- Direct clips (2471366, VU1_RECOMP_CLIP_DIRECT=0 off): 23.73 / 24.67 / 24.55 fps. Verifier (PS2X_VU1_VERIFY=obs)
+- Direct clips (976ac1e, VU1_RECOMP_CLIP_DIRECT=0 off): 23.73 / 24.67 / 24.55 fps. Verifier (PS2X_VU1_VERIFY=obs)
   12015 vs 12017 mismatches before: unchanged (the fast FMACs' rounding).
-- Shadow volumes natively (f71bd47, STAR_VOLUME_NATIVE=0 off): every prism made in shadow_volumes.cpp and the
+- Shadow volumes natively (7022c80, STAR_VOLUME_NATIVE=0 off): every prism made in shadow_volumes.cpp and the
   game's program 0x33C0 not run (the program-start hook returns true). Skipping the program outright (test
   PS2X_TEST_SKIP_VU1_PROGRAM=33c0, shadows missing) gave 26.87 = the ceiling. The old all-native test mode was
   18 fps: the GS thread hit 96% because the volume batcher took only strips (PRIM 4); it now merges lists too.
