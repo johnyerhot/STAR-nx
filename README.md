@@ -1,4 +1,4 @@
-# STAR-NX: Shadow Tower Abyss on the Nintendo Switch
+# STAR: Shadow Tower Abyss NX
 
 > **Playable from start to finish on a stock Switch.** The whole game has been completed on real hardware with no
 > crashes, close to its full 30 frames a second for most of the way, with **no overclock**.
@@ -76,7 +76,8 @@ Memory card saves and save states are kept in `sdmc:/switch/STAR/` (`memcards/`,
 
 ## Credits
 
-STAR-NX is STAR with a Switch port on top. All the work of making the game run natively is STAR's:
+STAR: Shadow Tower Abyss NX (STAR-NX for short) is STAR with a Switch port on top. All the work of making the game run
+natively is STAR's:
 
 - **[STAR](https://github.com/crow15669/STAR-Shadow-Tower-Abyss-Recomp)** by crow15669 (and contributors), the PC
   port this is forked from. Its own README, with its credits, is [README-STAR-PC.md](README-STAR-PC.md).

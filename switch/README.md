@@ -28,7 +28,7 @@ under its own name so it doesn't replace the native one) and `-O2` instead of `-
 git clone https://github.com/danfromtico/mesa-switch
 cd mesa-switch
 git checkout 4a04094393d
-git apply /path/to/STAR-NX/switch/nvk/mesa-switch.patch
+git apply /path/to/STAR-Shadow-Tower-Abyss-NX/switch/nvk/mesa-switch.patch
 ./build-switch.sh            # Docker; builds its own image the first time. Takes a while.
 mkdir -p ../nvk-sdk/lib ../nvk-sdk/include
 cp builddir-switch/src/nouveau/vulkan/libvulkan.a ../nvk-sdk/lib/
