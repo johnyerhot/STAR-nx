@@ -1,12 +1,28 @@
 # STAR-NX: Shadow Tower Abyss on the Nintendo Switch
 
+> **Playable from start to finish on a stock Switch.** The whole game has been completed on real hardware with no
+> crashes, close to its full 30 frames a second for most of the way, with **no overclock**.
+
 A native Nintendo Switch port of **[STAR](https://github.com/crow15669/STAR-Shadow-Tower-Abyss-Recomp)**
 (Shadow Tower Abyss Recomp) by crow15669: FromSoftware's Shadow Tower Abyss (PlayStation 2, 2003), statically
 recompiled and built as a homebrew `.nro` for the Switch. No emulator and no Linux: the game's own PS2 program,
 translated once into native ARM64 code, with PCSX2's renderer running on Vulkan (Mesa's NVK driver for Horizon).
 
+[Status](#status) · [What you need](#what-you-need) · [Building and installing](#building-and-installing) ·
+[Playing](#playing) · [Known issues](#known-issues) · [Credits](#credits)
+
 This is an unofficial fan project made with AI assistance. It is not affiliated with or endorsed by FromSoftware,
 Sony or Nintendo.
+
+## Status
+
+| | |
+|---|---|
+| **Completion** | Played through from beginning to end on version 0.3.0: no crashes, nothing that blocked progress |
+| **Speed** | Close to the game's full 30 frames a second in most places at stock clocks (CPU 1020 MHz); some busy areas dip into the 20s |
+| **Saving** | Memory card saves work (about 10 seconds, the game's own pace), and so do save states |
+| **Movies** | The intro plays at full speed with sound and can be skipped (decoded natively with libmpeg2) |
+| **Input lag** | Measured in a demanding scene: a right stick turn is drawn about 85-100 ms after the stick moves |
 
 ## No downloads: you build it from your own disc
 
@@ -16,17 +32,6 @@ game data: the recompiled code is made on your own computer from **your own disc
 your own use. Please don't upload built `.nro` files, the recompiled `generated/` folder or disc images anywhere.
 
 Versions are marked with git tags. There are no release downloads.
-
-## Status
-
-- Plays from boot to in-game. Memory card saves work (saving takes about 10 seconds, the game's own pace).
-- Speed at stock clocks (CPU 1020 MHz, no overclock): most places run at or near the game's full 30 frames a second
-  (measured in handheld mode: a tunnel 29.97, the boat area 29.8, a fight about 29). The heaviest room found so far
-  runs at about 26.
-- Input lag: a turn with the right stick is drawn about 85-100 ms after the stick moves, in the heaviest room (up to
-  ~250 ms before 0.2.0).
-- The intro movie plays at full speed with sound (decoded natively with libmpeg2) and can be skipped.
-- Not tested yet: the prologue and ending movies, a full play-through.
 
 ## What you need
 
@@ -57,16 +62,16 @@ Step by step in **[switch/README.md](switch/README.md)**. In short:
 | − held + L | Save state |
 | − held + R | Load state |
 
-Memory card saves and save states are kept in `sdmc:/switch/STAR/` (`memcards/`, `states/`). Settings are in `STAR settings.ini` there (the
-Switch defaults: the PS2's own resolution, the game's own 30 fps).
+Memory card saves and save states are kept in `sdmc:/switch/STAR/` (`memcards/`, `states/`). Settings are in
+`STAR settings.ini` there (the Switch defaults: the PS2's own resolution, the game's own 30 fps).
 
 ## Known issues
 
 - STAR's in-game menu (F2 on the PC) is not reachable on the Switch yet: change settings in `STAR settings.ini`.
 - Start STAR in full-RAM mode (hold R on a game), not from the album: the album applet doesn't have the memory.
 - A `.chd` disc image hitches; convert it to an `.iso` once (`chdman extractdvd -i game.chd -o game.iso`).
-- Heavy rooms run below 30 frames a second (about 26 in the worst one found), and now and then a split-second hitch.
-- Graphics glitches can still turn up (one seen: a flicker in a sunray from a hole in a ceiling). Reports are welcome.
+- Some busy areas dip into the 20s, and now and then there is a split-second hitch.
+- Small graphics glitches can still turn up (one seen: a flicker in a sunray). Reports are welcome.
 - Everything listed in STAR's own known issues applies too ([README-STAR-PC.md](README-STAR-PC.md)).
 
 ## Credits
